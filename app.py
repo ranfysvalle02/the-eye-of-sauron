@@ -824,6 +824,18 @@ def is_valid_summary(summary) -> bool:
     return isinstance(summary, str) and bool(summary.strip()) and not summary.startswith(("[Error:", "[Status:"))
 
 
+MIN_BODY_CHARS = int(os.getenv("MIN_BODY_CHARS", 20))
+
+
+def has_meaningful_body(text, title=None) -> bool:
+    """True when an item carries real body content beyond its title (HTML/whitespace stripped)."""
+    plain = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', str(text or '')))).strip()
+    if len(plain) < MIN_BODY_CHARS:
+        return False
+    title_plain = re.sub(r'\s+', ' ', str(title or '')).strip().lower()
+    return plain.lower() != title_plain
+
+
 def build_item_analysis_prompt(title, text, matched_label, source_name) -> str:
     safe_title = str(title or '')[:500]
     safe_body = str(text or '')[:MAX_LLM_CONTENT_CHARS]
@@ -876,6 +888,11 @@ def process_and_queue_api_item(item, matched_label, source_config, workspace: Us
         if unique_item_id in workspace.processed_ids:
             return
         workspace.processed_ids.add(unique_item_id)
+
+    # Title-only matches carry nothing to read or analyze, so they never reach the feed or archive.
+    if not has_meaningful_body(get_nested_value(item, mappings.get('text')), get_nested_value(item, mappings.get('title'))):
+        logging.info(f"⏭️ Skipping '{unique_item_id}': no body text.")
+        return
 
     if content_collection is not None:
         existing_doc = content_collection.find_one({'_id': unique_item_id}, {'content_embedding': 0})
@@ -1421,6 +1438,9 @@ def generate_summary():
     if not data or not all(k in data for k in ['title', 'text', 'matched_label', 'source_name']):
         return jsonify({"error": "Missing required data for summary generation."}), 400
 
+    if not has_meaningful_body(data['text'], data['title']):
+        return jsonify({"error": "This item has no body text to analyze."}), 422
+
     item_id = str(data.get('id') or '')[:300]
     prompt_text = build_item_analysis_prompt(data['title'], data['text'], data['matched_label'], data['source_name'])
 
@@ -1521,6 +1541,7 @@ def _hybrid_search_pipeline(query_embedding, query, text_index, vector_index, li
             "combination": {"weights": {"vectorPipeline": 0.7, "fullTextPipeline": 0.3}},
             "scoreDetails": True,
         }},
+        {"$match": {"text": {"$regex": r"\S"}}},
         {"$project": {
             "_id": 0, "id": "$_id", "title": 1, "url": 1, "ai_summary": 1,
             "source_name": 1, "matched_label": 1, "by": 1,
@@ -1934,7 +1955,7 @@ def get_matches():
         sort_order_str = request.args.get('sort_order', 'desc', type=str).lower()
         sort_direction = DESCENDING if sort_order_str == 'desc' else ASCENDING
 
-        query_filter = {}
+        query_filter = {'text': {'$regex': r'\S'}}
         source_name_list = request.args.getlist('source_name')
         if source_name_list:
             query_filter['source_name'] = {'$in': source_name_list}

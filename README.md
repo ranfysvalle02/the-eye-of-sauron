@@ -23,7 +23,7 @@ Commit the updated `static/tailwind.css` with your changes. For continuous rebui
 
 ## On-demand AI analysis
 
-Scans never call the LLM. Each match is stored and shown with its original content (HTML is sanitized, Markdown rendered, JSON pretty-printed, and Watcher hits highlighted). Click **AI Analysis** on a card to summarize it. Analyses are cached in MongoDB with the stored match (plus an in-process cache bounded by `SUMMARY_CACHE_MAX`, default 1000), so a previously analyzed item—or identical content—returns instantly without using LLM budget or the daily AI analysis quota.
+Scans never call the LLM. Title-only matches (no body text, or fewer than `MIN_BODY_CHARS` characters, default 20) are skipped entirely since there is nothing to read or analyze. Each remaining match is stored and shown with its original content (HTML is sanitized, Markdown rendered, JSON pretty-printed, and Watcher hits highlighted). Click **AI Analysis** on a card to summarize it. Analyses are cached in MongoDB with the stored match (plus an in-process cache bounded by `SUMMARY_CACHE_MAX`, default 1000), so a previously analyzed item—or identical content—returns instantly without using LLM budget or the daily AI analysis quota.
 
 The app requires an m-stash account before opening a workspace. Signing out clears the browser's cached Watchers, API Sources, Slack webhook, and auto-scan setting; sign in again to restore the saved workspace. Run the authentication regression tests with `node --test tests/auth-lifecycle.test.cjs`.
 

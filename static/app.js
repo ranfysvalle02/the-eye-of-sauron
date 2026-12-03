@@ -466,7 +466,7 @@ function initializeApp() {
         const rawBodyHTML = rendered
             ? `<div class="raw-content markdown-content ${isLongRaw ? 'raw-clamped' : ''}">${rendered.html}</div>
                ${isLongRaw ? `<button type="button" class="raw-expand-btn"><i class="fa-solid fa-chevron-down mr-1"></i>Show full text</button>` : ''}`
-            : `<p class="text-xs text-gray-500 italic">No body text was captured for this match — the title is all there is. Open the source for context.</p>`;
+            : '';
 
         const analyzeBtnHTML = `
             <button type="button" class="generate-summary-btn ai-analyze-btn" title="Run AI analysis on demand (cached after the first run)">
@@ -490,7 +490,8 @@ function initializeApp() {
                         <i class="fa-solid fa-trash-can mr-1"></i>Remove
                     </button>`;
 
-        const rawTextSection = hasSummary && rawText
+        const hasBody = rawText.replace(/<[^>]+>/g, ' ').trim().length > 0;
+        const rawTextSection = hasSummary && hasBody
             ? `<details class="mt-3 pt-2.5 border-t border-gray-800/80 group raw-details">
                    <summary class="text-xs font-medium text-gray-400 hover:text-gray-200 cursor-pointer select-none inline-flex items-center gap-1.5">
                        <i class="fa-solid fa-align-left text-[11px] text-gray-500"></i>View Original Matched Content ${rawMeta}
@@ -507,6 +508,7 @@ function initializeApp() {
                 ${summaryHTML}
             </div>
             ${rawTextSection}`
+            : !hasBody ? ''
             : `<div class="summary-container raw-match-container">
                 <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
                     <div class="text-[11px] font-semibold uppercase tracking-wider text-sky-300/90 flex items-center gap-1.5">

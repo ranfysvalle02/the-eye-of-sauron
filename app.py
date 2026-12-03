@@ -9,14 +9,18 @@ import queue
 import threading
 import concurrent.futures
 import time
+import hashlib
+import socket
+import ipaddress
+from urllib.parse import urlparse
+from functools import wraps, reduce
+import operator
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 from openai import AzureOpenAI
-from flask import Flask, Response, request, jsonify, render_template
+from flask import Flask, Response, request, jsonify, render_template, g
 import requests
 from requests.adapters import HTTPAdapter
-from functools import reduce
-import operator
 import voyageai
 from pymongo import MongoClient, DESCENDING, ASCENDING
 from pymongo.errors import ConnectionFailure, OperationFailure, ConfigurationError
@@ -25,20 +29,25 @@ from pymongo.errors import ConnectionFailure, OperationFailure, ConfigurationErr
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 load_dotenv()
 
-# --- Constants ---
+# --- Constants & Per-User Limits ---
 MAX_LLM_CONTENT_CHARS = int(os.getenv("MAX_LLM_CONTENT_CHARS", 12000))
+MSTASH_API_BASE = os.getenv("MSTASH_API_BASE", "https://m-stash.com").rstrip("/")
+MSTASH_PUBLISHABLE_KEY = os.getenv("MSTASH_PUBLISHABLE_KEY", "pk_dHj6SnF1sxWzfZcCHkmiUWPGM4iHHadB")
+
+USER_MAX_WATCHERS = int(os.getenv("USER_MAX_WATCHERS", 10))
+USER_MAX_SOURCES = int(os.getenv("USER_MAX_SOURCES", 5))
+USER_DAILY_SCANS = int(os.getenv("USER_DAILY_SCANS", 25))
+USER_DAILY_SUMMARIES = int(os.getenv("USER_DAILY_SUMMARIES", 50))
+USER_DAILY_SEARCHES = int(os.getenv("USER_DAILY_SEARCHES", 60))
 
 # --- MongoDB Atlas Configuration ---
 MDB_URI = os.getenv("MDB_URI")
 mongo_client = None
-# For Logging, Analytics & App Config Persistence
 log_collection = None
 daily_stats_collection = None
 config_collection = None
-# For Hybrid Search Content
 content_collection = None
 
-# --- Hybrid Search Configuration ---
 DB_NAME_LOGS = "sauron_logs"
 DB_NAME_CONTENT = "sauron_content"
 CONTENT_COLL_NAME = "feed_items"
@@ -47,15 +56,11 @@ VECTOR_INDEX_NAME = "feed_items_vector_index"
 
 if MDB_URI:
     try:
-        # Set a connection timeout to avoid long waits
         mongo_client = MongoClient(MDB_URI, serverSelectionTimeoutMS=5000)
-        # Validate connection cheaply without requiring auth
         mongo_client.admin.command('ismaster')
 
-        # Setup Logging & Analytics Database
         logs_db = mongo_client[DB_NAME_LOGS]
 
-        # --- Time-Series Collection Setup for Event Logging ---
         log_coll_name = "events"
         try:
             if log_coll_name not in logs_db.list_collection_names():
@@ -71,7 +76,7 @@ if MDB_URI:
                 if coll_info_list and coll_info_list[0].get('type') == 'timeseries':
                     logging.info(f"✅ Verified '{log_coll_name}' is an existing time-series collection.")
                 else:
-                    logging.warning(f"⚠️ Collection '{log_coll_name}' exists but is not a time-series collection. For optimal performance, consider migrating it.")
+                    logging.warning(f"⚠️ Collection '{log_coll_name}' exists but is not a time-series collection.")
         except OperationFailure as e:
             logging.error(f"❌ Could not create time-series collection '{log_coll_name}': {e}. Using standard collection as fallback.")
         except Exception as e:
@@ -81,7 +86,6 @@ if MDB_URI:
         daily_stats_collection = logs_db.daily_stats
         config_collection = logs_db.app_config
 
-        # Setup Hybrid Search Content Database
         content_db = mongo_client[DB_NAME_CONTENT]
         content_collection = content_db[CONTENT_COLL_NAME]
 
@@ -97,73 +101,91 @@ else:
     logging.info("ℹ️ MDB_URI not set. Analytics and Hybrid Search will be disabled.")
 
 
-# --- Fan-Out SSE Broadcaster (Supports Multi-Tab Clients Safely) ---
+# --- Per-User Scoped SSE Broadcaster ---
 class EventBroadcaster:
-    """Thread-safe pub/sub broadcaster with drop-in .put() compatibility."""
+    """Thread-safe pub/sub broadcaster that scopes events strictly to each authenticated user."""
     def __init__(self, max_client_queue: int = 500):
-        self._clients = set()
+        self._clients = {}  # queue.Queue -> user_key
         self._lock = threading.Lock()
         self._max_client_queue = max_client_queue
 
-    def subscribe(self) -> queue.Queue:
+    def subscribe(self, user_key: str = "global") -> queue.Queue:
         q = queue.Queue(maxsize=self._max_client_queue)
         with self._lock:
-            self._clients.add(q)
+            self._clients[q] = user_key
         return q
 
     def unsubscribe(self, q: queue.Queue):
         with self._lock:
-            self._clients.discard(q)
+            self._clients.pop(q, None)
 
-    def put(self, item: dict):
+    def put(self, item: dict, user_key: str = None):
         with self._lock:
             stale_clients = []
-            for q in self._clients:
+            for q, client_user in self._clients.items():
+                if user_key is not None and client_user != user_key:
+                    continue
                 try:
                     q.put_nowait(item)
                 except queue.Full:
                     stale_clients.append(q)
             for q in stale_clients:
-                self._clients.discard(q)
+                self._clients.pop(q, None)
 
 
-# --- Flask App Initialization ---
+# --- Per-User Isolated Runtime Workspace ---
+class UserWorkspace:
+    def __init__(self, initial_patterns: list, initial_sources: list):
+        self.patterns_lock = threading.Lock()
+        self.sources_lock = threading.Lock()
+        self.processed_ids_lock = threading.Lock()
+        self.search_patterns = {}
+        self.api_sources = {}
+        self.processed_ids = set()
+        self.is_manually_paused = threading.Event()
+        self.is_scan_cancelled = threading.Event()
+
+        for item in initial_patterns:
+            try:
+                self.search_patterns[item['label']] = re.compile(item['pattern'])
+            except (re.error, KeyError, TypeError):
+                continue
+
+        for src in initial_sources:
+            if isinstance(src, dict) and 'name' in src:
+                self.api_sources[src['name']] = src
+
+
+# --- Flask App & Concurrency Initialization ---
 app = Flask(__name__)
 update_queue = EventBroadcaster()
 is_paused_due_to_rate_limit = threading.Event()
-is_manually_paused = threading.Event()
-is_scan_cancelled = threading.Event()
 
-# Deduplication tracking
-processed_ids_lock = threading.Lock()
-processed_ids_this_session = set()
+workspaces_lock = threading.Lock()
+USER_WORKSPACES: dict[str, UserWorkspace] = {}
 
-# --- Service Configuration ---
+auth_cache_lock = threading.Lock()
+TOKEN_VERIFY_CACHE: dict[str, tuple[str, float]] = {}  # token_hash -> (user_key, expires_epoch)
+
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", 5))
 PAGES_PER_SCAN = 10
-
-# Two separate thread pools prevent slow AI tasks from blocking fast API scanning tasks
 MAX_AI_WORKERS = int(os.getenv("MAX_AI_WORKERS", 5))
+
 global_executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix='SauronScanner')
 ai_executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_AI_WORKERS, thread_name_prefix='SauronAIWorker')
 
-
-# --- Keyword Monitoring Configuration (Listeners) ---
+# --- Default Configuration Seeds ---
 DEFAULT_PATTERNS = json.dumps([
     {"pattern": "(?i)mongodb", "label": "MongoDB"},
     {"pattern": "(?i)vector search", "label": "Vector Search"},
     {"pattern": "(?i)voyageai", "label": "VoyageAI"},
 ])
 SEARCH_PATTERNS_JSON = os.getenv("SEARCH_PATTERNS", DEFAULT_PATTERNS)
-SEARCH_PATTERNS = {}
-patterns_lock = threading.Lock()
-
-# --- API Source Configuration ---
 DEFAULT_API_SOURCES = os.getenv("DEFAULT_API_SOURCES", json.dumps([]))
-API_SOURCES = {}
-sources_lock = threading.Lock()
 
-# --- API Source Template Configuration ---
+SEED_PATTERNS = []
+SEED_SOURCES = []
+
 API_SOURCE_TEMPLATES = [
     {
         "id": "github-issues",
@@ -233,7 +255,6 @@ _adapter = HTTPAdapter(pool_connections=_pool_size, pool_maxsize=_pool_size)
 http_session.mount("https://", _adapter)
 http_session.mount("http://", _adapter)
 
-# --- GitHub Personal Access Token (PAT) Configuration ---
 GITHUB_PAT = os.getenv("GITHUB_PAT")
 if GITHUB_PAT:
     logging.info("✅ GitHub PAT found. Authenticated requests will be used for GitHub APIs.")
@@ -241,8 +262,6 @@ else:
     logging.warning("⚠️ GitHub PAT not found. Using unauthenticated requests, which may lead to rate limiting.")
 
 # --- AI & Embedding Client Configuration ---
-
-# Chat Client is Azure OpenAI
 azure_client = None
 CHAT_DEPLOYMENT = None
 try:
@@ -263,7 +282,6 @@ except Exception as e:
     logging.error(f"❌ Error initializing Azure OpenAI client for chat: {e}. Summary features will be disabled.")
     azure_client = None
 
-# Embedding Client is configurable (Azure default)
 EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "azure").lower()
 EMBEDDING_DIMENSIONS = None
 voyage_client = None
@@ -301,8 +319,6 @@ else:
 if EMBEDDING_DIMENSIONS is None:
     logging.warning("⚠️ Vector embedding generation is DISABLED due to configuration errors.")
 
-
-# --- Prompt Templates ---
 CONTENT_SUMMARY_SYSTEM_PROMPT = """You are an expert AI analyst. Your task is to analyze the provided content from an API and provide a concise, insightful summary for a business and technical audience.
 
 **Core Directives:**
@@ -316,36 +332,237 @@ CONTENT_SUMMARY_SYSTEM_PROMPT = """You are an expert AI analyst. Your task is to
 Your summary will be displayed in a web UI, so it must be professional and easy to read."""
 
 
-# --- Persistent Configuration Helpers ---
-def save_persisted_config(key: str, value):
-    """Saves dynamic UI patterns or API sources to MongoDB if available."""
+# --- SSRF Network Protection ---
+def is_safe_external_url(raw_url: str) -> tuple[bool, str]:
+    """Blocks private, loopback, link-local, metadata, and non-HTTP(S) URLs to prevent SSRF."""
+    if not raw_url or not isinstance(raw_url, str):
+        return False, "Empty or invalid URL."
+    try:
+        parsed = urlparse(raw_url.strip())
+        if parsed.scheme not in ("http", "https"):
+            return False, "Only http:// and https:// URLs are permitted."
+        hostname = parsed.hostname
+        if not hostname:
+            return False, "Missing hostname in URL."
+        lowered = hostname.lower()
+        if lowered in ("localhost", "0.0.0.0") or lowered.endswith((".local", ".internal")):
+            return False, "Local and internal hostnames are blocked."
+
+        addr_info = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        for family, _, _, _, sockaddr in addr_info:
+            ip_obj = ipaddress.ip_address(sockaddr[0])
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                return False, "Target resolves to a restricted private or loopback IP range."
+        return True, ""
+    except socket.gaierror:
+        return False, "Could not resolve target hostname."
+    except Exception as e:
+        return False, f"Invalid URL: {e}"
+
+
+def safe_external_get(api_url: str, headers: dict, timeout: int = 20) -> requests.Response:
+    """Performs an SSRF-validated GET request without following redirects onto internal networks."""
+    current_url = api_url
+    for _ in range(4):
+        ok, reason = is_safe_external_url(current_url)
+        if not ok:
+            raise requests.RequestException(f"Blocked URL ({reason})")
+        resp = http_session.get(current_url, headers=headers, timeout=timeout, allow_redirects=False)
+        if resp.is_redirect or resp.is_permanent_redirect:
+            next_url = resp.headers.get("Location")
+            if not next_url:
+                break
+            current_url = requests.compat.urljoin(current_url, next_url)
+            continue
+        return resp
+    raise requests.RequestException("Too many redirects.")
+
+
+# --- Server-Side m-stash Token Verification & Atomic Quota Enforcement ---
+def _mstash_headers(token: str) -> dict:
+    return {
+        "X-M-Stash-App": MSTASH_PUBLISHABLE_KEY,
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
+def extract_bearer_token() -> str | None:
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    q_token = request.args.get("token", "").strip()
+    return q_token or None
+
+
+def verify_mstash_token(token: str) -> str | None:
+    """Verifies a user's m-stash Bearer token server-side and returns a stable, scoped user_key."""
+    if not token or len(token) < 12:
+        return None
+
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+    now = time.time()
+
+    with auth_cache_lock:
+        cached = TOKEN_VERIFY_CACHE.get(token_hash)
+        if cached and cached[1] > now:
+            return cached[0]
+
+    try:
+        resp = http_session.get(
+            f"{MSTASH_API_BASE}/api/v1/me/sauron_auth_probe",
+            params={"limit": 1},
+            headers=_mstash_headers(token),
+            timeout=8,
+        )
+        if resp.status_code == 401:
+            with auth_cache_lock:
+                TOKEN_VERIFY_CACHE.pop(token_hash, None)
+            return None
+
+        # If /api/v1/me/... differs in path prefix on m-stash, fall back to checking /me/...
+        if resp.status_code == 404:
+            alt_resp = http_session.get(
+                f"{MSTASH_API_BASE}/me/sauron_auth_probe",
+                params={"limit": 1},
+                headers=_mstash_headers(token),
+                timeout=8,
+            )
+            if alt_resp.status_code == 401:
+                with auth_cache_lock:
+                    TOKEN_VERIFY_CACHE.pop(token_hash, None)
+                return None
+            if not (200 <= alt_resp.status_code < 300):
+                return None
+            payload = alt_resp.json() if alt_resp.content else {}
+        elif 200 <= resp.status_code < 300:
+            payload = resp.json() if resp.content else {}
+        else:
+            return None
+
+        raw_ns = (
+            payload.get("namespace")
+            or payload.get("userId")
+            or (payload.get("user") or {}).get("id")
+            or token_hash
+        )
+        user_key = f"u_{hashlib.sha256(str(raw_ns).encode('utf-8')).hexdigest()[:24]}"
+
+        with auth_cache_lock:
+            TOKEN_VERIFY_CACHE[token_hash] = (user_key, now + 300)
+        return user_key
+    except requests.RequestException as e:
+        logging.error(f"m-stash token verification error: {e}")
+        return None
+
+
+_mem_quota_lock = threading.Lock()
+_MEM_DAILY_QUOTAS: dict[tuple[str, str, str], int] = {}
+
+
+def enforce_server_daily_quota(user_key: str, field: str, limit: int) -> tuple[bool, int]:
+    """Enforces tamper-proof per-user daily quotas on the server (MongoDB atomic $inc + memory fallback)."""
+    date_str = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    doc_id = f"quota:{user_key}:{date_str}"
+
+    if config_collection is not None:
+        try:
+            res = config_collection.find_one_and_update(
+                {"_id": doc_id, "$or": [{field: {"$lt": limit}}, {field: {"$exists": False}}]},
+                {
+                    "$inc": {field: 1},
+                    "$setOnInsert": {"created_at": datetime.now(timezone.utc), "user_key": user_key, "date": date_str}
+                },
+                upsert=True,
+                return_document=True
+            )
+            if res is None:
+                return False, limit
+            return True, int(res.get(field, 1))
+        except OperationFailure:
+            # DuplicateKeyError when document exists and field >= limit
+            return False, limit
+        except Exception as e:
+            logging.warning(f"MongoDB quota check fallback triggered: {e}")
+
+    with _mem_quota_lock:
+        key = (user_key, date_str, field)
+        used = _MEM_DAILY_QUOTAS.get(key, 0)
+        if used >= limit:
+            return False, used
+        _MEM_DAILY_QUOTAS[key] = used + 1
+        return True, used + 1
+
+
+def require_mstash_auth(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        token = extract_bearer_token()
+        if not token:
+            return jsonify({"error": "Authentication required. Please sign in."}), 401
+        user_key = verify_mstash_token(token)
+        if not user_key:
+            return jsonify({"error": "Invalid or expired m-stash session. Please sign in again."}), 401
+        g.user_key = user_key
+        g.workspace = get_or_create_workspace(user_key)
+        return f(*args, **kwargs)
+    return decorated
+
+
+# --- Persistent Configuration Helpers (Scoped Per User) ---
+def save_persisted_config(user_key: str, key: str, value):
     if config_collection is None:
         return
     try:
         config_collection.update_one(
-            {"_id": key},
-            {"$set": {"value": value, "updated_at": datetime.now(timezone.utc)}},
+            {"_id": f"{user_key}:{key}"},
+            {"$set": {"value": value, "user_key": user_key, "updated_at": datetime.now(timezone.utc)}},
             upsert=True
         )
     except Exception as e:
         logging.warning(f"Could not persist '{key}' config to MongoDB: {e}")
 
 
-def load_persisted_config(key: str):
-    """Loads dynamic UI patterns or API sources from MongoDB if previously saved."""
+def load_persisted_config(user_key: str, key: str):
     if config_collection is None:
         return None
     try:
-        doc = config_collection.find_one({"_id": key})
+        doc = config_collection.find_one({"_id": f"{user_key}:{key}"})
         return doc.get("value") if doc else None
     except Exception as e:
         logging.warning(f"Could not load persisted '{key}' config from MongoDB: {e}")
         return None
 
 
+def get_or_create_workspace(user_key: str) -> UserWorkspace:
+    with workspaces_lock:
+        ws = USER_WORKSPACES.get(user_key)
+        if ws is not None:
+            return ws
+
+        saved_patterns = load_persisted_config(user_key, "search_patterns")
+        saved_sources = load_persisted_config(user_key, "api_sources")
+
+        patterns_to_load = saved_patterns if saved_patterns is not None else SEED_PATTERNS
+        sources_to_load = saved_sources if saved_sources is not None else SEED_SOURCES
+
+        ws = UserWorkspace(patterns_to_load, sources_to_load)
+        USER_WORKSPACES[user_key] = ws
+        return ws
+
+
 # --- Hybrid Search & Index Management ---
 def get_embedding(text: str, input_type: str = "document") -> list[float]:
-    """Generate vector embedding for a text string using the configured provider."""
     if not text:
         return []
 
@@ -362,7 +579,6 @@ def get_embedding(text: str, input_type: str = "document") -> list[float]:
         if not voyage_client:
             return []
         try:
-            # Uses asymmetric input_type ('document' when indexing, 'query' when searching)
             result = voyage_client.embed(texts=[text], model=VOYAGE_EMBEDDING_MODEL, input_type=input_type)
             return result.embeddings[0]
         except Exception as e:
@@ -375,7 +591,6 @@ def get_embedding(text: str, input_type: str = "document") -> list[float]:
 
 
 def wait_for_index(coll, index_name: str, timeout: int = 300):
-    """Poll search indexes until the specified index is ready."""
     logging.info(f"⏳ Waiting for index '{index_name}' to be ready...")
     start_time = time.time()
     while time.time() - start_time < timeout:
@@ -391,10 +606,6 @@ def wait_for_index(coll, index_name: str, timeout: int = 300):
 
 
 def create_hybrid_search_indexes():
-    """
-    Checks for and creates the required text and vector indexes in the background.
-    Automatically handles vector index recreation if embedding dimensions change.
-    """
     if content_collection is None:
         logging.warning("DB not available, skipping index creation.")
         return
@@ -411,7 +622,6 @@ def create_hybrid_search_indexes():
         existing_indexes_details = list(content_collection.list_search_indexes())
         existing_indexes = {idx['name']: idx for idx in existing_indexes_details}
 
-        # 1. Create Text Search Index
         if TEXT_INDEX_NAME not in existing_indexes:
             logging.info(f"🛠️ Creating text index: '{TEXT_INDEX_NAME}'...")
             text_index_model = {"name": TEXT_INDEX_NAME, "definition": {"mappings": {"dynamic": True}}}
@@ -420,7 +630,6 @@ def create_hybrid_search_indexes():
         else:
             logging.info(f"ℹ️ Text index '{TEXT_INDEX_NAME}' already exists.")
 
-        # 2. Create or Recreate Vector Search Index with dimension check
         recreate_vector_index = False
         if VECTOR_INDEX_NAME in existing_indexes:
             index_details = existing_indexes[VECTOR_INDEX_NAME]
@@ -439,11 +648,11 @@ def create_hybrid_search_indexes():
                     else:
                         logging.info(f"ℹ️ Vector index '{VECTOR_INDEX_NAME}' already exists and dimensions match.")
                 except KeyError as e:
-                    logging.warning(f"Could not parse the structure of existing vector index '{VECTOR_INDEX_NAME}'. Recreating it. Error: Missing key {e}")
+                    logging.warning(f"Could not parse existing vector index '{VECTOR_INDEX_NAME}'. Recreating. Missing key {e}")
                     content_collection.drop_search_index(VECTOR_INDEX_NAME)
                     recreate_vector_index = True
             else:
-                logging.warning(f"Existing vector index '{VECTOR_INDEX_NAME}' found but its definition is not yet available (likely pending). Recreating it to be safe.")
+                logging.warning(f"Existing vector index '{VECTOR_INDEX_NAME}' definition pending. Recreating to be safe.")
                 content_collection.drop_search_index(VECTOR_INDEX_NAME)
                 recreate_vector_index = True
         else:
@@ -467,20 +676,21 @@ def create_hybrid_search_indexes():
 
 
 # --- Core Application Logic ---
-def log_event_and_update_stats(event_type, details):
-    """Logs an event and updates stats, falling back to client-side localStorage if MongoDB is disabled."""
+def log_event_and_update_stats(event_type, details, user_key: str = "global"):
     if log_collection is None or daily_stats_collection is None:
-        update_queue.put({"type": "local_analytics_update", "eventType": event_type, "details": details})
+        update_queue.put({"type": "local_analytics_update", "eventType": event_type, "details": details}, user_key=user_key)
         return
 
     now = datetime.now(timezone.utc)
+    enriched_details = {**details, "userKey": user_key}
     try:
-        log_collection.insert_one({"timestamp": now, "eventType": event_type, "details": details})
+        log_collection.insert_one({"timestamp": now, "eventType": event_type, "details": enriched_details})
     except Exception as e:
         logging.error(f"Failed to log to events collection: {e}")
 
     try:
         date_str = now.strftime('%Y-%m-%d')
+        stat_doc_id = f"{user_key}:{date_str}"
         hour_str = str(now.hour)
         inc_op = {}
 
@@ -499,8 +709,8 @@ def log_event_and_update_stats(event_type, details):
 
         if inc_op:
             daily_stats_collection.update_one(
-                {'_id': date_str},
-                {'$inc': inc_op, '$setOnInsert': {'_id': date_str, 'date': date_str}},
+                {'_id': stat_doc_id},
+                {'$inc': inc_op, '$setOnInsert': {'_id': stat_doc_id, 'date': date_str, 'user_key': user_key}},
                 upsert=True
             )
     except Exception as e:
@@ -508,7 +718,6 @@ def log_event_and_update_stats(event_type, details):
 
 
 def get_nested_value(data_dict, key_string):
-    """Safely retrieves a value from a nested dictionary using dot notation."""
     if not key_string:
         return data_dict
     try:
@@ -518,20 +727,19 @@ def get_nested_value(data_dict, key_string):
 
 
 def build_request_headers(api_url: str) -> dict:
-    """Builds per-request headers including GitHub auth when targeting GitHub's API."""
     req_headers = {}
-    if "api.github.com" in api_url:
+    parsed = urlparse(api_url)
+    if parsed.hostname and parsed.hostname.lower() == "api.github.com":
         req_headers["Accept"] = "application/vnd.github.v3+json"
         if GITHUB_PAT:
             req_headers["Authorization"] = f"Bearer {GITHUB_PAT}"
     return req_headers
 
 
-def get_llm_summary(prompt_text):
-    """Generates a summary using the configured Azure OpenAI chat model."""
+def get_llm_summary(prompt_text: str, workspace: UserWorkspace | None = None, user_key: str | None = None):
     if not azure_client:
         return "[Error: OpenAI client not configured]"
-    if is_manually_paused.is_set():
+    if workspace and workspace.is_manually_paused.is_set():
         logging.warning("LLM request cancelled due to manual pause.")
         return "[Status: Paused. Request cancelled.]"
     if is_paused_due_to_rate_limit.is_set():
@@ -555,18 +763,14 @@ def get_llm_summary(prompt_text):
             match = re.search(r'try again in ([\d\.]+) seconds', error_str)
             if match:
                 reason = f"Rate limit exceeded. The API suggests waiting {match.group(1)} seconds. Please wait and then click 'Resume'."
-            update_queue.put({"type": "status", "status": "rate_limit_paused", "reason": reason})
+            update_queue.put({"type": "status", "status": "rate_limit_paused", "reason": reason}, user_key=user_key)
             return f"[Error: Paused due to rate limit: {e}]"
         else:
             logging.error(f"An unexpected error occurred in get_llm_summary: {e}")
             return f"[Error calling LLM: {e}]"
 
 
-def process_and_queue_api_item(item, matched_label, source_config):
-    """
-    Processes a matched item. Immediately sends a 'pending' card to the UI,
-    then submits the slow summary/embedding task to the dedicated AI worker pool.
-    """
+def process_and_queue_api_item(item, matched_label, source_config, workspace: UserWorkspace, user_key: str):
     mappings = source_config.get('fieldMappings', {})
     item_id_from_source = get_nested_value(item, mappings.get('id'))
     if not item_id_from_source:
@@ -575,15 +779,16 @@ def process_and_queue_api_item(item, matched_label, source_config):
 
     unique_item_id = f"{source_config['name']}-{item_id_from_source}"
 
-    with processed_ids_lock:
-        if unique_item_id in processed_ids_this_session:
+    with workspace.processed_ids_lock:
+        if unique_item_id in workspace.processed_ids:
             return
-        processed_ids_this_session.add(unique_item_id)
+        workspace.processed_ids.add(unique_item_id)
 
     if content_collection is not None:
         existing_doc = content_collection.find_one({'_id': unique_item_id}, {'content_embedding': 0})
         if existing_doc and existing_doc.get('ai_summary') and not existing_doc['ai_summary'].startswith(("[Error:", "[Status:")):
             logging.info(f"🔁 Item {unique_item_id} already has a valid summary in DB. Using cached result.")
+            content_collection.update_one({'_id': unique_item_id}, {'$addToSet': {'owner_keys': user_key}})
             time_from_doc = existing_doc.get('time')
             if isinstance(time_from_doc, datetime):
                 if time_from_doc.tzinfo is None:
@@ -600,17 +805,15 @@ def process_and_queue_api_item(item, matched_label, source_config):
                 "matched_label": matched_label, "processed_at": datetime.now(timezone.utc).isoformat(),
                 "summary_status": "complete"
             }
-            update_queue.put(item_data)
-            update_queue.put({"type": "summary_update", "id": unique_item_id, "ai_summary": existing_doc['ai_summary']})
+            update_queue.put(item_data, user_key=user_key)
+            update_queue.put({"type": "summary_update", "id": unique_item_id, "ai_summary": existing_doc['ai_summary']}, user_key=user_key)
             return
 
-    # --- Step 1: Immediately send the 'pending' card to the UI ---
     logging.info(f"✅ NEW/UNSUMMARIZED: Item '{unique_item_id}' matched '{matched_label}'. Queueing for summary.")
     log_event_and_update_stats("item_matched", {
         "sourceName": source_config.get('name'), "matchedLabel": matched_label, "itemId": str(item_id_from_source)
-    })
+    }, user_key=user_key)
 
-    # --- Extract core fields from the item ---
     title_val = get_nested_value(item, mappings.get('title'))
     url_val = get_nested_value(item, mappings.get('url'))
     by_val = get_nested_value(item, mappings.get('by'))
@@ -618,16 +821,13 @@ def process_and_queue_api_item(item, matched_label, source_config):
     raw_time = get_nested_value(item, mappings.get('time'))
     time_str = str(raw_time) if raw_time is not None else ""
 
-    # --- Fallback URL construction for Hacker News ---
     if not url_val:
         source_name = source_config.get('name', '')
         if 'Hacker News' in source_name:
             object_id = get_nested_value(item, mappings.get('id'))
             if object_id:
                 url_val = f"https://news.ycombinator.com/item?id={object_id}"
-                logging.info(f"Constructed fallback URL for HN item {object_id}: {url_val}")
 
-    # --- Parse timestamp ---
     unix_timestamp = 0
     if time_str:
         try:
@@ -638,7 +838,6 @@ def process_and_queue_api_item(item, matched_label, source_config):
                 if '.' in time_str_cleaned:
                     parts = time_str_cleaned.split('.')
                     if len(parts) > 1 and len(parts[1]) > 6:
-                        # Preserve timezone suffix if attached after fractional seconds
                         frac_and_tz = parts[1]
                         tz_match = re.search(r'([+-]\d{2}:\d{2})$', frac_and_tz)
                         tz_suffix = tz_match.group(1) if tz_match else ''
@@ -652,24 +851,21 @@ def process_and_queue_api_item(item, matched_label, source_config):
         except (ValueError, TypeError) as e:
             logging.warning(f"Could not parse timestamp '{time_str}': {e}")
 
-    # --- Prepare and queue initial item data for the UI ---
     item_data = {
         "id": unique_item_id, "type": "api_item", "source_name": source_config['name'],
         "by": by_val, "time": unix_timestamp, "title": title_val, "url": url_val,
         "text": text_val, "matched_label": matched_label,
         "processed_at": datetime.now(timezone.utc).isoformat(), "summary_status": "pending"
     }
-    update_queue.put(item_data)
+    update_queue.put(item_data, user_key=user_key)
 
-    # --- Step 2: Submit slow LLM & embedding work to the AI worker pool ---
     def generate_summary_and_update():
-        if is_manually_paused.is_set() or is_scan_cancelled.is_set():
+        if workspace.is_manually_paused.is_set() or workspace.is_scan_cancelled.is_set():
             logging.info(f"Summary generation for item {item_data['id']} halted due to pause/cancel.")
-            with processed_ids_lock:
-                processed_ids_this_session.discard(unique_item_id)
+            with workspace.processed_ids_lock:
+                workspace.processed_ids.discard(unique_item_id)
             return
 
-        # Cap huge payloads (e.g., 100KB GitHub crash logs) before sending to LLM
         safe_title = (str(item_data['title'] or ''))[:500]
         safe_body = (str(item_data['text'] or ''))[:MAX_LLM_CONTENT_CHARS]
 
@@ -677,18 +873,17 @@ def process_and_queue_api_item(item, matched_label, source_config):
         prompt_text = (f"## Matched Keyword\n`{matched_label}`\n\n"
                        f"## API Content to Analyze (from {source_config['name']})\n\n{content_to_summarize}")
 
-        ai_summary = get_llm_summary(prompt_text)
+        ai_summary = get_llm_summary(prompt_text, workspace=workspace, user_key=user_key)
 
         summary_successful = not ai_summary.startswith(("[Error:", "[Status:"))
         log_event_and_update_stats("summary_generated", {
             "sourceName": source_config.get('name'), "itemId": item_data["id"],
             "success": summary_successful, "error": ai_summary if not summary_successful else None
-        })
+        }, user_key=user_key)
 
         if not summary_successful:
-            # Allow retry in future scans if rate-limited or transiently errored
-            with processed_ids_lock:
-                processed_ids_this_session.discard(unique_item_id)
+            with workspace.processed_ids_lock:
+                workspace.processed_ids.discard(unique_item_id)
 
         if summary_successful and content_collection is not None:
             text_to_embed = f"Title: {safe_title}\nSummary: {ai_summary}"
@@ -708,37 +903,41 @@ def process_and_queue_api_item(item, matched_label, source_config):
             if embedding:
                 doc_to_store["content_embedding"] = embedding
             try:
-                content_collection.update_one({'_id': item_data['id']}, {'$set': doc_to_store}, upsert=True)
+                content_collection.update_one(
+                    {'_id': item_data['id']},
+                    {'$set': doc_to_store, '$addToSet': {'owner_keys': user_key}},
+                    upsert=True
+                )
                 logging.info(f"📝 Stored item {item_data['id']} for hybrid search.")
             except Exception as e:
                 logging.error(f"❌ Failed to store item {item_data['id']} for hybrid search: {e}")
 
-        update_queue.put({"type": "summary_update", "id": item_data["id"], "ai_summary": ai_summary})
+        update_queue.put({"type": "summary_update", "id": item_data["id"], "ai_summary": ai_summary}, user_key=user_key)
 
     ai_executor.submit(generate_summary_and_update)
 
 
-def check_if_item_matches(item, source_config):
+def check_if_item_matches(item, source_config, workspace: UserWorkspace):
     if not item:
         return None
     content_to_check = " ".join([str(get_nested_value(item, field) or '') for field in source_config.get('fieldsToCheck', [])])
-    with patterns_lock:
-        current_patterns = SEARCH_PATTERNS.copy()
+    with workspace.patterns_lock:
+        current_patterns = workspace.search_patterns.copy()
     for label, pattern in current_patterns.items():
         if pattern.search(content_to_check):
             return label
     return None
 
 
-def perform_api_scan(source_config, start_page=1):
+def perform_api_scan(source_config, workspace: UserWorkspace, user_key: str, start_page=1):
     source_name = source_config.get('name', 'Unknown Source')
-    update_queue.put({"type": "status", "status": "scanning", "reason": f"Starting scan for {source_name}...", "source_name": source_name})
-    logging.info(f"API SCAN: Starting for source '{source_name}' from page {start_page}...")
-    log_event_and_update_stats("scan_started", {"sourceName": source_name, "startPage": start_page})
+    update_queue.put({"type": "status", "status": "scanning", "reason": f"Starting scan for {source_name}...", "source_name": source_name}, user_key=user_key)
+    logging.info(f"API SCAN [{user_key}]: Starting for source '{source_name}' from page {start_page}...")
+    log_event_and_update_stats("scan_started", {"sourceName": source_name, "startPage": start_page}, user_key=user_key)
 
     api_url_template = source_config.get('apiUrl')
     if not api_url_template:
-        update_queue.put({"type": "status", "status": "error", "reason": f"Missing 'apiUrl' in config for {source_name}"})
+        update_queue.put({"type": "status", "status": "error", "reason": f"Missing 'apiUrl' in config for {source_name}"}, user_key=user_key)
         return
 
     is_zero_indexed = source_config.get("paginationZeroIndexed", False)
@@ -747,17 +946,14 @@ def perform_api_scan(source_config, start_page=1):
 
     try:
         while pages_scanned < PAGES_PER_SCAN:
-            if is_scan_cancelled.is_set():
-                logging.info(f"Scan for {source_name} was cancelled before starting next page fetch.")
+            if workspace.is_scan_cancelled.is_set():
                 break
 
-            if is_manually_paused.is_set():
-                logging.info(f"Scan for {source_name} is manually paused. Waiting...")
-                update_queue.put({"type": "status", "status": "manually_paused", "reason": f"Scan paused for {source_name}.", "source_name": source_name})
-                # Non-deadlocking wait loop so cancellation breaks cleanly without skipping current_page
-                while is_manually_paused.is_set() and not is_scan_cancelled.is_set():
+            if workspace.is_manually_paused.is_set():
+                update_queue.put({"type": "status", "status": "manually_paused", "reason": f"Scan paused for {source_name}.", "source_name": source_name}, user_key=user_key)
+                while workspace.is_manually_paused.is_set() and not workspace.is_scan_cancelled.is_set():
                     time.sleep(0.5)
-                if is_scan_cancelled.is_set():
+                if workspace.is_scan_cancelled.is_set():
                     break
 
             if is_paused_due_to_rate_limit.is_set():
@@ -766,64 +962,60 @@ def perform_api_scan(source_config, start_page=1):
 
             page_to_request = current_page - 1 if is_zero_indexed else current_page
             api_url = api_url_template.replace("{PAGE}", str(page_to_request))
-            logging.info(f"Fetching page {current_page} (API page {page_to_request}) from {source_name} ({api_url})...")
-            update_queue.put({"type": "status", "status": "scanning", "reason": f"Fetching page {current_page} from {source_name}...", "source_name": source_name})
+            update_queue.put({"type": "status", "status": "scanning", "reason": f"Fetching page {current_page} from {source_name}...", "source_name": source_name}, user_key=user_key)
 
-            response = http_session.get(api_url, headers=build_request_headers(api_url), timeout=20)
+            response = safe_external_get(api_url, headers=build_request_headers(api_url), timeout=20)
             response.raise_for_status()
 
             try:
                 data = response.json()
             except json.JSONDecodeError:
                 logging.error(f"Failed to decode JSON from {api_url}")
-                update_queue.put({"type": "status", "status": "error", "reason": f"Could not parse response from {source_name}."})
+                update_queue.put({"type": "status", "status": "error", "reason": f"Could not parse response from {source_name}."}, user_key=user_key)
                 return
 
             items = get_nested_value(data, source_config.get('dataRoot'))
 
             if not isinstance(items, list) or not items:
-                logging.info(f"No more items found for source '{source_name}'.")
-                update_queue.put({"type": "status", "status": "idle", "reason": f"Scan of {source_name} complete."})
-                log_event_and_update_stats("scan_completed", {"sourceName": source_name, "reason": "no_more_items", "pagesScanned": pages_scanned})
+                update_queue.put({"type": "status", "status": "idle", "reason": f"Scan of {source_name} complete."}, user_key=user_key)
+                log_event_and_update_stats("scan_completed", {"sourceName": source_name, "reason": "no_more_items", "pagesScanned": pages_scanned}, user_key=user_key)
                 return
 
             for item in items:
-                if is_scan_cancelled.is_set():
+                if workspace.is_scan_cancelled.is_set():
                     break
-                if matched_label := check_if_item_matches(item, source_config):
-                    global_executor.submit(process_and_queue_api_item, item, matched_label, source_config)
+                if matched_label := check_if_item_matches(item, source_config, workspace):
+                    global_executor.submit(process_and_queue_api_item, item, matched_label, source_config, workspace, user_key)
 
-            if is_scan_cancelled.is_set():
+            if workspace.is_scan_cancelled.is_set():
                 break
 
             pages_scanned += 1
             current_page += 1
 
-        if is_scan_cancelled.is_set():
-            logging.info(f"Scan for {source_name} was cancelled by user.")
-            update_queue.put({"type": "status", "status": "idle", "reason": f"Scan for {source_name} cancelled."})
-            log_event_and_update_stats("scan_cancelled", {"sourceName": source_name})
+        if workspace.is_scan_cancelled.is_set():
+            update_queue.put({"type": "status", "status": "idle", "reason": f"Scan for {source_name} cancelled."}, user_key=user_key)
+            log_event_and_update_stats("scan_cancelled", {"sourceName": source_name}, user_key=user_key)
             return
 
         total_pages_scanned = current_page - 1
-        logging.info(f"Scan paused. Total pages scanned for {source_name}: {total_pages_scanned}.")
         update_queue.put({
             "type": "status",
             "status": "scan_paused",
             "source_name": source_name,
             "reason": f"Paused after scanning {total_pages_scanned} total pages.",
             "next_page": current_page
-        })
-        log_event_and_update_stats("scan_paused_limit", {"sourceName": source_name, "nextPage": current_page})
+        }, user_key=user_key)
+        log_event_and_update_stats("scan_paused_limit", {"sourceName": source_name, "nextPage": current_page}, user_key=user_key)
 
     except requests.RequestException as e:
         logging.error(f"API SCAN: Failed to fetch from {source_name}: {e}")
-        update_queue.put({"type": "status", "status": "error", "reason": f"Failed to fetch data: {e}"})
-        log_event_and_update_stats("scan_error", {"sourceName": source_name, "error": str(e)})
+        update_queue.put({"type": "status", "status": "error", "reason": f"Failed to fetch data: {e}"}, user_key=user_key)
+        log_event_and_update_stats("scan_error", {"sourceName": source_name, "error": str(e)}, user_key=user_key)
     except Exception as e:
         logging.error(f"API SCAN: An unexpected error occurred: {e}", exc_info=True)
-        update_queue.put({"type": "status", "status": "error", "reason": f"An unexpected error occurred: {e}"})
-        log_event_and_update_stats("scan_error", {"sourceName": source_name, "error": str(e)})
+        update_queue.put({"type": "status", "status": "error", "reason": f"An unexpected error occurred: {e}"}, user_key=user_key)
+        log_event_and_update_stats("scan_error", {"sourceName": source_name, "error": str(e)}, user_key=user_key)
 
 
 # --- Flask Routes ---
@@ -834,15 +1026,19 @@ def index():
 
 @app.route('/stream')
 def stream():
+    token = extract_bearer_token()
+    user_key = verify_mstash_token(token) if token else None
+    if not user_key:
+        return jsonify({"error": "Authentication required for SSE stream."}), 401
+
     def event_stream():
-        client_queue = update_queue.subscribe()
+        client_queue = update_queue.subscribe(user_key=user_key)
         try:
             while True:
                 try:
                     data = client_queue.get(timeout=15)
                     yield f"data: {json.dumps(data)}\n\n"
                 except queue.Empty:
-                    # SSE heartbeat comment prevents proxy timeouts and detects closed tabs
                     yield ": keepalive\n\n"
         finally:
             update_queue.unsubscribe(client_queue)
@@ -854,46 +1050,51 @@ def stream():
     return Response(event_stream(), mimetype="text/event-stream", headers=headers)
 
 
-def update_search_patterns(patterns_list, persist: bool = False):
-    global SEARCH_PATTERNS
+@app.route('/patterns', methods=['GET', 'POST'])
+@require_mstash_auth
+def manage_patterns():
+    ws: UserWorkspace = g.workspace
+    user_key: str = g.user_key
+
+    if request.method == 'GET':
+        with ws.patterns_lock:
+            patterns_list = [{"label": label, "pattern": pattern.pattern} for label, pattern in ws.search_patterns.items()]
+        return jsonify(patterns_list)
+
+    new_patterns_list = request.get_json(silent=True)
+    if not isinstance(new_patterns_list, list):
+        return jsonify({"error": "Invalid data format"}), 400
+    if len(new_patterns_list) > USER_MAX_WATCHERS:
+        return jsonify({"error": f"Maximum {USER_MAX_WATCHERS} Watchers permitted per user."}), 429
+
     new_patterns = {}
     valid_raw_patterns = []
-    for item in patterns_list:
+    for item in new_patterns_list:
         try:
-            compiled = re.compile(item['pattern'])
-            new_patterns[item['label']] = compiled
-            valid_raw_patterns.append({"label": item['label'], "pattern": item['pattern']})
+            label = str(item['label']).strip()[:80]
+            pat_str = str(item['pattern']).strip()[:300]
+            if not label or not pat_str:
+                continue
+            new_patterns[label] = re.compile(pat_str)
+            valid_raw_patterns.append({"label": label, "pattern": pat_str})
         except (re.error, KeyError, TypeError) as e:
             logging.error(f"Skipping invalid pattern item {item}: {e}")
             continue
-    with patterns_lock:
-        SEARCH_PATTERNS = new_patterns
-        logging.info(f"Updated search patterns. Now monitoring {len(SEARCH_PATTERNS)} patterns.")
-        log_event_and_update_stats("config_update", {"configType": "patterns", "count": len(SEARCH_PATTERNS)})
-    if persist:
-        save_persisted_config("search_patterns", valid_raw_patterns)
 
+    with ws.patterns_lock:
+        ws.search_patterns = new_patterns
 
-@app.route('/patterns', methods=['GET', 'POST'])
-def manage_patterns():
-    if request.method == 'GET':
-        with patterns_lock:
-            patterns_list = [{"label": label, "pattern": pattern.pattern} for label, pattern in SEARCH_PATTERNS.items()]
-        return jsonify(patterns_list)
-    if request.method == 'POST':
-        new_patterns_list = request.get_json(silent=True)
-        if not isinstance(new_patterns_list, list):
-            return jsonify({"error": "Invalid data format"}), 400
-        update_search_patterns(new_patterns_list, persist=True)
-        return jsonify({"status": "success"})
+    save_persisted_config(user_key, "search_patterns", valid_raw_patterns)
+    log_event_and_update_stats("config_update", {"configType": "patterns", "count": len(new_patterns)}, user_key=user_key)
+    return jsonify({"status": "success"})
 
 
 @app.route('/validate-regex', methods=['POST'])
 def validate_regex():
     data = request.get_json(silent=True) or {}
     pattern = data.get('pattern')
-    if pattern is None:
-        return jsonify({"valid": False, "error": "No pattern provided."}), 400
+    if pattern is None or len(str(pattern)) > 300:
+        return jsonify({"valid": False, "error": "Invalid or overly long regex pattern."}), 400
     try:
         re.compile(pattern)
         return jsonify({"valid": True})
@@ -901,31 +1102,38 @@ def validate_regex():
         return jsonify({"valid": False, "error": str(e)})
 
 
-def update_api_sources(sources_list, persist: bool = False):
-    global API_SOURCES
-    new_sources = {}
-    for source in sources_list:
-        if isinstance(source, dict) and 'name' in source:
-            new_sources[source['name']] = source
-    with sources_lock:
-        API_SOURCES = new_sources
-        logging.info(f"Updated API Sources. Now have {len(API_SOURCES)} sources configured.")
-        log_event_and_update_stats("config_update", {"configType": "api_sources", "count": len(API_SOURCES)})
-    if persist:
-        save_persisted_config("api_sources", list(new_sources.values()))
-
-
 @app.route('/api-sources', methods=['GET', 'POST'])
+@require_mstash_auth
 def manage_api_sources():
+    ws: UserWorkspace = g.workspace
+    user_key: str = g.user_key
+
     if request.method == 'GET':
-        with sources_lock:
-            return jsonify(list(API_SOURCES.values()))
-    if request.method == 'POST':
-        new_sources_list = request.get_json(silent=True)
-        if not isinstance(new_sources_list, list):
-            return jsonify({"error": "Invalid data format"}), 400
-        update_api_sources(new_sources_list, persist=True)
-        return jsonify({"status": "success"})
+        with ws.sources_lock:
+            return jsonify(list(ws.api_sources.values()))
+
+    new_sources_list = request.get_json(silent=True)
+    if not isinstance(new_sources_list, list):
+        return jsonify({"error": "Invalid data format"}), 400
+    if len(new_sources_list) > USER_MAX_SOURCES:
+        return jsonify({"error": f"Maximum {USER_MAX_SOURCES} API Sources permitted per user."}), 429
+
+    new_sources = {}
+    for source in new_sources_list:
+        if not isinstance(source, dict) or 'name' not in source or 'apiUrl' not in source:
+            continue
+        probe_url = str(source['apiUrl']).replace("{PAGE}", "1")
+        safe_ok, reason = is_safe_external_url(probe_url)
+        if not safe_ok:
+            return jsonify({"error": f"Unsafe URL in source '{source.get('name')}': {reason}"}), 400
+        new_sources[str(source['name'])[:120]] = source
+
+    with ws.sources_lock:
+        ws.api_sources = new_sources
+
+    save_persisted_config(user_key, "api_sources", list(new_sources.values()))
+    log_event_and_update_stats("config_update", {"configType": "api_sources", "count": len(new_sources)}, user_key=user_key)
+    return jsonify({"status": "success"})
 
 
 @app.route('/api-source-templates')
@@ -934,29 +1142,41 @@ def get_api_source_templates():
 
 
 @app.route('/scan-source', methods=['POST'])
+@require_mstash_auth
 def scan_source():
+    ws: UserWorkspace = g.workspace
+    user_key: str = g.user_key
+
     data = request.get_json(silent=True) or {}
     source_name = data.get('source_name')
-    start_page = data.get('start_page', 1)
-    is_manually_paused.clear()
-    is_scan_cancelled.clear()
+    try:
+        start_page = max(int(data.get('start_page', 1)), 1)
+    except (TypeError, ValueError):
+        start_page = 1
 
     if not source_name:
         return jsonify({"error": "Missing 'source_name' in request body"}), 400
-    with sources_lock:
-        source_config = API_SOURCES.get(source_name)
+    with ws.sources_lock:
+        source_config = ws.api_sources.get(source_name)
     if not source_config:
         return jsonify({"error": f"Source '{source_name}' not found."}), 404
 
-    global_executor.submit(perform_api_scan, source_config, start_page)
+    allowed, _ = enforce_server_daily_quota(user_key, "scans", USER_DAILY_SCANS)
+    if not allowed:
+        return jsonify({"error": f"Daily limit of {USER_DAILY_SCANS} scans reached."}), 429
+
+    ws.is_manually_paused.clear()
+    ws.is_scan_cancelled.clear()
+
+    global_executor.submit(perform_api_scan, source_config, ws, user_key, start_page)
     return jsonify({"status": f"API scan for source '{source_name}' initiated."})
 
 
 @app.route('/scan-all-sources', methods=['POST'])
+@require_mstash_auth
 def scan_all_sources():
-    """Initiates a scan for sources specified by the client."""
-    is_manually_paused.clear()
-    is_scan_cancelled.clear()
+    ws: UserWorkspace = g.workspace
+    user_key: str = g.user_key
 
     data = request.get_json(silent=True) or {}
     source_names_to_scan = data.get('source_names')
@@ -964,26 +1184,41 @@ def scan_all_sources():
     if not source_names_to_scan or not isinstance(source_names_to_scan, list):
         return jsonify({"error": "A list of 'source_names' to scan must be provided."}), 400
 
-    with sources_lock:
+    with ws.sources_lock:
         sources_to_scan = [
-            API_SOURCES[name] for name in source_names_to_scan if name in API_SOURCES
+            ws.api_sources[name] for name in source_names_to_scan[:USER_MAX_SOURCES] if name in ws.api_sources
         ]
 
     if not sources_to_scan:
         return jsonify({"error": "None of the provided source names were found or enabled."}), 404
 
-    logging.info(f"Initiating parallel scan for {len(sources_to_scan)} requested sources.")
+    allowed, _ = enforce_server_daily_quota(user_key, "scans", USER_DAILY_SCANS)
+    if not allowed:
+        return jsonify({"error": f"Daily limit of {USER_DAILY_SCANS} scans reached."}), 429
+
+    ws.is_manually_paused.clear()
+    ws.is_scan_cancelled.clear()
+
+    logging.info(f"Initiating parallel scan [{user_key}] for {len(sources_to_scan)} requested sources.")
     for source_config in sources_to_scan:
-        global_executor.submit(perform_api_scan, source_config, 1)
+        global_executor.submit(perform_api_scan, source_config, ws, user_key, 1)
 
     return jsonify({"status": f"{len(sources_to_scan)} source scans initiated in parallel."})
 
 
 @app.route('/generate-summary', methods=['POST'])
+@require_mstash_auth
 def generate_summary():
+    ws: UserWorkspace = g.workspace
+    user_key: str = g.user_key
+
     data = request.get_json(silent=True)
     if not data or not all(k in data for k in ['title', 'text', 'matched_label', 'source_name']):
         return jsonify({"error": "Missing required data for summary generation."}), 400
+
+    allowed, _ = enforce_server_daily_quota(user_key, "summaries", USER_DAILY_SUMMARIES)
+    if not allowed:
+        return jsonify({"error": f"Daily limit of {USER_DAILY_SUMMARIES} manual summaries reached."}), 429
 
     safe_title = str(data['title'] or '')[:500]
     safe_text = str(data['text'] or '')[:MAX_LLM_CONTENT_CHARS]
@@ -992,23 +1227,27 @@ def generate_summary():
     prompt_text = (f"## Matched Keyword\n`{data['matched_label']}`\n\n"
                    f"## API Content to Analyze (from {data['source_name']})\n\n{content_to_summarize}")
 
-    summary = get_llm_summary(prompt_text)
+    summary = get_llm_summary(prompt_text, workspace=ws, user_key=user_key)
     return jsonify({"ai_summary": summary})
 
 
-# --- HYBRID SEARCH ENDPOINT ---
 @app.route('/hybrid-search', methods=['POST'])
+@require_mstash_auth
 def hybrid_search():
+    user_key: str = g.user_key
     if content_collection is None:
         return jsonify({"error": "Database not configured for search."}), 503
 
     data = request.get_json(silent=True) or {}
-    query = data.get('query')
+    query = str(data.get('query') or '').strip()[:1000]
     if not query:
         return jsonify({"error": "Missing 'query' in request body"}), 400
 
+    allowed, _ = enforce_server_daily_quota(user_key, "searches", USER_DAILY_SEARCHES)
+    if not allowed:
+        return jsonify({"error": f"Daily limit of {USER_DAILY_SEARCHES} Hybrid AI searches reached."}), 429
+
     try:
-        # Pass input_type="query" for optimal asymmetric retrieval on Voyage AI
         query_embedding = get_embedding(query, input_type="query")
         if not query_embedding:
             return jsonify({"error": "Failed to generate query embedding."}), 500
@@ -1082,46 +1321,48 @@ def hybrid_search():
 
 
 @app.route('/pause-scan', methods=['POST'])
+@require_mstash_auth
 def pause_scan():
-    is_manually_paused.set()
-    logging.info("Scan manually paused by user.")
+    g.workspace.is_manually_paused.set()
     return jsonify({"status": "Scan pause signal sent."})
 
 
 @app.route('/resume-scan', methods=['POST'])
+@require_mstash_auth
 def resume_scan():
-    is_manually_paused.clear()
-    logging.info("Scan manually resumed by user.")
+    g.workspace.is_manually_paused.clear()
     return jsonify({"status": "Scan resume signal sent."})
 
 
 @app.route('/cancel-scan', methods=['POST'])
+@require_mstash_auth
 def cancel_scan():
-    is_scan_cancelled.set()
-    is_manually_paused.clear()
-    logging.info("Scan cancellation signal sent by user.")
+    g.workspace.is_scan_cancelled.set()
+    g.workspace.is_manually_paused.clear()
     return jsonify({"status": "Scan cancellation signal sent."})
 
 
 @app.route('/resume-operations', methods=['POST'])
+@require_mstash_auth
 def resume_operations():
     if is_paused_due_to_rate_limit.is_set():
         is_paused_due_to_rate_limit.clear()
-        logging.info("Rate limit flag cleared by user. Resuming operations.")
-        update_queue.put({"type": "status", "status": "idle", "reason": "Operations resumed by user."})
+        update_queue.put({"type": "status", "status": "idle", "reason": "Operations resumed by user."}, user_key=g.user_key)
         return jsonify({"status": "Resumed operations."})
-    else:
-        return jsonify({"status": "Operations were not paused."})
+    return jsonify({"status": "Operations were not paused."})
 
 
 @app.route('/send-to-slack', methods=['POST'])
+@require_mstash_auth
 def send_to_slack():
     data = request.get_json(silent=True) or {}
     item = data.get('item')
-    webhook_url = data.get('webhookUrl')
+    webhook_url = str(data.get('webhookUrl') or '').strip()
     if not item or not webhook_url:
         return jsonify({"error": "Missing item data or webhook URL"}), 400
-    if not str(webhook_url).startswith("https://hooks.slack.com/"):
+
+    parsed_hook = urlparse(webhook_url)
+    if parsed_hook.scheme != "https" or parsed_hook.hostname != "hooks.slack.com" or not parsed_hook.path.startswith("/services/"):
         return jsonify({"error": "Invalid Slack webhook URL."}), 400
 
     try:
@@ -1134,7 +1375,7 @@ def send_to_slack():
         formatted_summary = ai_summary.replace('\n', '\n> ')
 
         slack_payload = {"blocks": [
-            {"type": "header", "text": {"type": "plain_text", "text": f"New '{item.get('matched_label', 'N/A')}' Mention from {source_name}"}},
+            {"type": "header", "text": {"type": "plain_text", "text": f"New '{item.get('matched_label', 'N/A')}' Mention from {source_name}"[:150]}},
             {"type": "section", "text": {"type": "mrkdwn", "text": f"*<{item_url}|{title}>*" if item_url else f"*{title}*"}},
             {"type": "section", "text": {"type": "mrkdwn", "text": f"*AI Summary:*\n> {formatted_summary}"}},
             {"type": "context", "elements": [
@@ -1145,14 +1386,13 @@ def send_to_slack():
             {"type": "divider"},
             {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sent from The-Eye-Of-Sauron 👁️"}]}
         ]}
-        response = http_session.post(webhook_url, json=slack_payload, timeout=10)
+        response = http_session.post(webhook_url, json=slack_payload, timeout=10, allow_redirects=False)
         response.raise_for_status()
-        logging.info(f"Successfully sent item {item.get('id')} to Slack.")
-        log_event_and_update_stats("slack_notification_sent", {"itemId": item.get('id'), "success": True})
+        log_event_and_update_stats("slack_notification_sent", {"itemId": item.get('id'), "success": True}, user_key=g.user_key)
         return jsonify({"status": "success"})
     except requests.RequestException as e:
         logging.error(f"Error sending to Slack: {e}")
-        log_event_and_update_stats("slack_notification_failed", {"itemId": item.get('id'), "success": False, "error": str(e)})
+        log_event_and_update_stats("slack_notification_failed", {"itemId": item.get('id'), "success": False, "error": str(e)}, user_key=g.user_key)
         return jsonify({"error": f"Failed to send to Slack: {e}"}), 500
     except Exception as e:
         logging.error(f"An unexpected error occurred in send_to_slack: {e}")
@@ -1160,46 +1400,54 @@ def send_to_slack():
 
 
 @app.route('/preview-api-source', methods=['POST'])
+@require_mstash_auth
 def preview_api_source():
     data = request.get_json(silent=True) or {}
     api_url_template = data.get('apiUrl')
     if not api_url_template:
         return jsonify({"error": "Missing 'apiUrl'"}), 400
-    api_url = api_url_template.replace("{PAGE}", "1")
-    logging.info(f"Fetching preview from: {api_url}")
+    api_url = str(api_url_template).replace("{PAGE}", "1")
+
+    safe_ok, reason = is_safe_external_url(api_url)
+    if not safe_ok:
+        return jsonify({"error": f"Blocked URL: {reason}"}), 400
 
     try:
-        response = http_session.get(api_url, headers=build_request_headers(api_url), timeout=15)
+        response = safe_external_get(api_url, headers=build_request_headers(api_url), timeout=15)
         response.raise_for_status()
 
         try:
             return jsonify(response.json())
         except json.JSONDecodeError:
-            return jsonify({"error": "Response was not valid JSON.", "raw_response": response.text})
+            return jsonify({"error": "Response was not valid JSON.", "raw_response": response.text[:4000]})
 
     except requests.exceptions.Timeout:
         return jsonify({"error": "Request timed out after 15 seconds."}), 504
     except requests.exceptions.HTTPError as e:
-        error_body = e.response.text
-        return jsonify({"error": f"HTTP Error: {e.response.status_code} {e.response.reason}", "raw_response": error_body}), e.response.status_code
+        error_body = e.response.text[:4000] if e.response is not None else ""
+        status_code = e.response.status_code if e.response is not None else 502
+        reason_str = e.response.reason if e.response is not None else "Upstream Error"
+        return jsonify({"error": f"HTTP Error: {status_code} {reason_str}", "raw_response": error_body}), status_code
     except requests.exceptions.RequestException as e:
-        return jsonify({"error": f"Failed to fetch data: {str(e)}"}), 500
+        return jsonify({"error": f"Failed to fetch data: {str(e)}"}), 400
 
 
-# --- Analytics Route ---
 @app.route('/analytics/daily-stats', methods=['GET'])
+@require_mstash_auth
 def get_daily_stats():
     if daily_stats_collection is None:
         return jsonify({"use_local_storage": True})
     date_str = request.args.get('date', datetime.now(timezone.utc).strftime('%Y-%m-%d'))
+    stat_doc_id = f"{g.user_key}:{date_str}"
     try:
         final_stats = {
             '_id': date_str, 'date': date_str, 'totalScansStarted': 0, 'totalItemsMatched': 0, 'totalSummariesGenerated': 0,
             'scansBySource': {}, 'matchesByLabel': {}, 'matchesBySourceLabel': {}, 'hourlyActivity': {str(h): 0 for h in range(24)}
         }
-        stats_from_db = daily_stats_collection.find_one({'_id': date_str})
+        stats_from_db = daily_stats_collection.find_one({'_id': stat_doc_id})
         if stats_from_db:
             final_stats.update({k: stats_from_db.get(k, v) for k, v in final_stats.items()})
+            final_stats['_id'] = date_str
             if 'hourlyActivity' in stats_from_db and isinstance(stats_from_db['hourlyActivity'], dict):
                 final_stats['hourlyActivity'].update(stats_from_db['hourlyActivity'])
         return jsonify(final_stats)
@@ -1209,15 +1457,12 @@ def get_daily_stats():
 
 
 @app.route('/matches', methods=['GET'])
+@require_mstash_auth
 def get_matches():
-    """
-    Retrieves, filters, sorts, and paginates stored matches (content items).
-    """
     if content_collection is None:
         return jsonify({"error": "Database not configured. This feature is unavailable."}), 503
 
     try:
-        # --- 1. Parse and Validate Request Arguments ---
         page = max(request.args.get('page', 1, type=int), 1)
         per_page = min(max(request.args.get('per_page', 20, type=int), 1), 100)
 
@@ -1229,23 +1474,19 @@ def get_matches():
         sort_order_str = request.args.get('sort_order', 'desc', type=str).lower()
         sort_direction = DESCENDING if sort_order_str == 'desc' else ASCENDING
 
-        # --- 2. Build the MongoDB Filter Query ---
         query_filter = {}
-
         source_name_list = request.args.getlist('source_name')
         if source_name_list:
             query_filter['source_name'] = {'$in': source_name_list}
 
         search_query = request.args.get('query', type=str)
         if search_query:
-            # Escape user search input so literal characters like 'c++' or '[bug' never raise re.error
-            regex_pattern = re.compile(re.escape(search_query), re.IGNORECASE)
+            regex_pattern = re.compile(re.escape(search_query[:200]), re.IGNORECASE)
             query_filter['$or'] = [
                 {'title': {'$regex': regex_pattern}},
                 {'ai_summary': {'$regex': regex_pattern}}
             ]
 
-        # --- 3. Execute Queries for Data and Pagination ---
         total_items = content_collection.count_documents(query_filter)
         if total_items == 0:
             return jsonify({
@@ -1256,15 +1497,13 @@ def get_matches():
         total_pages = (total_items + per_page - 1) // per_page
         skip_items = (page - 1) * per_page
 
-        # Exclude large vector embeddings at the database projection layer
         cursor = (
-            content_collection.find(query_filter, {'content_embedding': 0})
+            content_collection.find(query_filter, {'content_embedding': 0, 'owner_keys': 0})
             .sort(sort_by, sort_direction)
             .skip(skip_items)
             .limit(per_page)
         )
 
-        # --- 4. Format the Results for JSON Response ---
         results = []
         for doc in cursor:
             doc['id'] = str(doc.pop('_id'))
@@ -1275,7 +1514,6 @@ def get_matches():
                 doc['time'] = dt_val.isoformat()
             results.append(doc)
 
-        # --- 5. Return the Final Structured Response ---
         return jsonify({
             "pagination": {
                 "page": page,
@@ -1294,37 +1532,20 @@ def get_matches():
         return jsonify({"error": "An unexpected server error occurred."}), 500
 
 
-if __name__ == '__main__':
-    host = os.getenv('FLASK_HOST', '127.0.0.1')
-    port = int(os.getenv('FLASK_PORT', 5001))
+def _initialize_seeds_and_indexes():
+    global SEED_PATTERNS, SEED_SOURCES
+    try:
+        SEED_PATTERNS = json.loads(SEARCH_PATTERNS_JSON)
+    except json.JSONDecodeError as e:
+        logging.error(f"Invalid format for SEARCH_PATTERNS. Using empty list. Error: {e}")
+        SEED_PATTERNS = []
 
-    # Load persisted UI patterns from MongoDB first; fall back to SEARCH_PATTERNS env var
-    saved_patterns = load_persisted_config("search_patterns")
-    if saved_patterns is not None:
-        logging.info("🔁 Loaded persisted search patterns from MongoDB.")
-        update_search_patterns(saved_patterns, persist=False)
-    else:
-        try:
-            initial_patterns = json.loads(SEARCH_PATTERNS_JSON)
-            update_search_patterns(initial_patterns, persist=False)
-        except (json.JSONDecodeError, KeyError) as e:
-            logging.error(f"FATAL: Invalid format for SEARCH_PATTERNS. Using empty list. Error: {e}")
-            update_search_patterns([], persist=False)
+    try:
+        SEED_SOURCES = json.loads(DEFAULT_API_SOURCES)
+    except json.JSONDecodeError as e:
+        logging.error(f"Invalid format for DEFAULT_API_SOURCES. Using empty list. Error: {e}")
+        SEED_SOURCES = []
 
-    # Load persisted UI API sources from MongoDB first; fall back to DEFAULT_API_SOURCES env var
-    saved_sources = load_persisted_config("api_sources")
-    if saved_sources is not None:
-        logging.info("🔁 Loaded persisted API sources from MongoDB.")
-        update_api_sources(saved_sources, persist=False)
-    else:
-        try:
-            initial_sources = json.loads(DEFAULT_API_SOURCES)
-            update_api_sources(initial_sources, persist=False)
-        except json.JSONDecodeError as e:
-            logging.error(f"FATAL: Invalid format for DEFAULT_API_SOURCES. Using empty list. Error: {e}")
-            update_api_sources([], persist=False)
-
-    # Create regular B-tree indexes for fast /matches sorting & filtering + background Atlas Search indexes
     if mongo_client:
         try:
             if content_collection is not None:
@@ -1333,6 +1554,15 @@ if __name__ == '__main__':
         except Exception as e:
             logging.warning(f"Could not create standard sorting indexes on '{CONTENT_COLL_NAME}': {e}")
         threading.Thread(target=create_hybrid_search_indexes, daemon=True).start()
+
+
+# Run initialization at module import so Gunicorn workers get seeds & background index checks too
+_initialize_seeds_and_indexes()
+
+
+if __name__ == '__main__':
+    host = os.getenv('FLASK_HOST', '127.0.0.1')
+    port = int(os.getenv('PORT', os.getenv('FLASK_PORT', 5001)))
 
     print("--- The-Eye-Of-Sauron 👁️  (Generic API Scanner) ---")
     print(f"🚀 Starting server at http://{host}:{port}")

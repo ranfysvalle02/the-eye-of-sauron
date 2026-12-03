@@ -762,8 +762,8 @@
     </div>
 
     <!-- MODAL 4: m-stash AUTHENTICATION & PER-USER FAIR-USE GATE -->
-    <div id="mstash-auth-modal" class="hidden fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-        <div class="surface-card rounded-2xl shadow-2xl p-6 w-full max-w-md border border-emerald-500/30">
+    <div id="mstash-auth-modal" class="hidden modal-overlay opacity-0 fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+        <div class="surface-card modal-content transform scale-95 rounded-2xl shadow-2xl p-6 w-full max-w-md border border-emerald-500/30">
             <div class="flex items-center justify-between mb-4">
                 <div class="flex items-center gap-2.5">
                     <div class="eye-stage eye-stage--mark" style="--eye:42px">
@@ -866,6 +866,10 @@
         const nativeFetch = window.fetch.bind(window);
         let authMode = 'login';
         let currentUserIdentity = sessionStorage.getItem('sauron_mstash_identity') || null;
+        if (currentUserIdentity && currentUserIdentity.indexOf('[object') !== -1) {
+            currentUserIdentity = null;  // heal a corrupted value from an older session
+            sessionStorage.removeItem('sauron_mstash_identity');
+        }
         let isHydratingWorkspace = false;
 
         const quotaState = {
@@ -891,11 +895,25 @@
             return { ...init, headers };
         };
 
+        // Coerce anything (string, Error, {error}, {message}, nested object) to readable text.
+        function toText(value, fallback = '') {
+            if (value == null) return fallback;
+            if (typeof value === 'string') return value;
+            if (typeof value === 'object') {
+                const inner = value.error ?? value.message ?? value.msg;
+                if (typeof inner === 'string') return inner;
+                if (inner && typeof inner === 'object') return toText(inner, fallback);
+                try { return JSON.stringify(value); } catch { return fallback; }
+            }
+            return String(value);
+        }
+
         function toast(msg, level = 'info') {
+            const text = toText(msg);
             if (window.SauronApp && typeof window.SauronApp.notify === 'function') {
-                window.SauronApp.notify(msg, level);
+                window.SauronApp.notify(text, level);
             } else {
-                console.log(`[m-stash ${level}]`, msg);
+                console.log(`[m-stash ${level}]`, text);
             }
         }
 
@@ -908,7 +926,7 @@
                 openAuthModal('login', 'Your session expired. Please sign in again.');
                 return;
             }
-            const apiMsg = (err && err.body && err.body.error) || (err && err.message) || fallbackMsg;
+            const apiMsg = toText((err && err.body) || err, fallbackMsg) || fallbackMsg;
             toast(apiMsg, 'error');
         }
 
@@ -1284,18 +1302,34 @@
         }
 
         function openAuthModal(mode = 'login', bannerMessage = '') {
-            setAuthMode(mode);
+            const modal = document.getElementById('mstash-auth-modal');
+            if (!modal || !modal.classList.contains('hidden')) {
+                // Already open — just refresh the mode/banner without re-triggering the animation.
+                setAuthMode(mode);
+            } else {
+                setAuthMode(mode);
+            }
             const errBox = document.getElementById('mstash-auth-error');
             if (bannerMessage) {
-                errBox.textContent = bannerMessage;
+                errBox.textContent = toText(bannerMessage);
                 errBox.classList.remove('hidden');
             }
-            document.getElementById('mstash-auth-modal').classList.remove('hidden');
-            document.getElementById(mode === 'signup' ? 'mstash-username' : 'mstash-email')?.focus();
+            const card = modal.querySelector('.modal-content');
+            modal.classList.remove('hidden');
+            requestAnimationFrame(() => {
+                modal.classList.remove('opacity-0');
+                if (card) card.classList.remove('scale-95');
+            });
+            setTimeout(() => document.getElementById(mode === 'signup' ? 'mstash-username' : 'mstash-email')?.focus(), 80);
         }
 
         function closeAuthModal() {
-            document.getElementById('mstash-auth-modal')?.classList.add('hidden');
+            const modal = document.getElementById('mstash-auth-modal');
+            if (!modal) return;
+            const card = modal.querySelector('.modal-content');
+            modal.classList.add('opacity-0');
+            if (card) card.classList.add('scale-95');
+            setTimeout(() => modal.classList.add('hidden'), 240);
         }
 
         document.addEventListener('DOMContentLoaded', () => {
@@ -1383,7 +1417,12 @@
                         ? await stash.signup({ email, password, username })
                         : await stash.login({ email, password });
 
-                    const identity = result?.user?.username || result?.namespace || (authMode === 'signup' ? username : email.split('@')[0]);
+                    let identity = result?.user?.username || result?.user?.email || result?.namespace
+                        || (authMode === 'signup' ? username : email.split('@')[0]);
+                    if (identity && typeof identity === 'object') {
+                        identity = identity.username || identity.email || identity.name || identity.id || '';
+                    }
+                    identity = String(identity || email.split('@')[0] || 'account');
                     currentUserIdentity = identity;
                     sessionStorage.setItem('sauron_mstash_identity', identity);
 
@@ -1391,8 +1430,7 @@
                     form.reset();
                     toast(`Welcome, ${identity}! Workspace ready.`, 'success');
                 } catch (err) {
-                    const msg = (err && err.body && err.body.error) || err.message || 'Authentication failed.';
-                    errBox.textContent = msg;
+                    errBox.textContent = toText((err && err.body) || err, 'Authentication failed.') || 'Authentication failed.';
                     errBox.classList.remove('hidden');
                 } finally {
                     submitBtn.disabled = false;

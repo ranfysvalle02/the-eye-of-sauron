@@ -247,6 +247,11 @@ function initializeApp() {
         const container = SauronApp.ui.toastContainer;
         if (!container) return;
 
+        // Never render a raw object ("[object Object]") — coerce to readable text.
+        if (message && typeof message === 'object') {
+            message = message.error || message.message || (() => { try { return JSON.stringify(message); } catch { return 'Something went wrong.'; } })();
+        }
+
         const styles = {
             success: 'border-emerald-500/50 bg-gray-900/95 text-emerald-200',
             error: 'border-red-500/50 bg-gray-900/95 text-red-200',

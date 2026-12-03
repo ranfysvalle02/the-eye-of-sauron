@@ -471,13 +471,15 @@ def verify_mstash_token(token: str) -> str | None:
         logging.error(f"m-stash token verification network error: {e}")
         return None  # Fail closed: if we cannot verify, we deny.
 
-    # m-stash returns 403 ("Invalid or expired token") or 401 for bad sessions.
+    # An INVALID/expired token makes m-stash reply 401/403 ("Invalid or expired token").
+    # A VALID token whose probe resource simply doesn't exist replies 404 ("Resource not
+    # found") — that still proves the session is authentic, so 404 (and any 2xx) = verified.
     if resp.status_code in (401, 403):
         with auth_cache_lock:
             TOKEN_VERIFY_CACHE.pop(token_hash, None)
         return None
 
-    if not (200 <= resp.status_code < 300):
+    if not (200 <= resp.status_code < 300 or resp.status_code == 404):
         logging.warning(f"Unexpected m-stash verification status {resp.status_code}; denying request.")
         return None
 

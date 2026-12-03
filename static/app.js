@@ -166,6 +166,8 @@ function initializeApp() {
         dashboardCharts: { hourly: null, labels: null },
         currentAnalyticsDate: new Date().toISOString().split('T')[0],
         isMongoDbEnabled: true,
+        // Client-side cache of on-demand AI analyses (item id -> summary) for this tab.
+        analysisCache: new Map(),
     };
 
     // 3. Shared Utilities
@@ -190,6 +192,78 @@ function initializeApp() {
     SauronApp.utils.renderMarkdownSafe = (mdText) => {
         const rawHtml = marked.parse(String(mdText || ''));
         return window.DOMPurify ? DOMPurify.sanitize(rawHtml) : rawHtml;
+    };
+
+    SauronApp.utils.isValidSummary = (summary) =>
+        typeof summary === 'string' && summary.trim().length > 0 && !/^\[(Error|Status):/.test(summary);
+
+    // Render a matched item's raw payload by sniffing its format: JSON is pretty-printed,
+    // HTML (e.g. Hacker News) is sanitized, and everything else is treated as Markdown.
+    const RAW_PREVIEW_LIMIT = 6000;
+    const RAW_HTML_TAGS = ['p', 'br', 'a', 'i', 'b', 'em', 'strong', 'code', 'pre', 'ul', 'ol', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'span', 'div'];
+
+    SauronApp.utils.renderRawTextSmart = (text) => {
+        const { escapeHtml, renderMarkdownSafe } = SauronApp.utils;
+        const raw = String(text || '').trim();
+        const truncated = raw.length > RAW_PREVIEW_LIMIT;
+        const body = truncated ? raw.slice(0, RAW_PREVIEW_LIMIT) : raw;
+        const note = truncated ? '<p class="raw-truncated-note">… truncated in preview — open the source for the full text.</p>' : '';
+
+        if (/^[[{]/.test(raw)) {
+            try {
+                const pretty = JSON.stringify(JSON.parse(raw), null, 2);
+                return { format: 'json', html: `<pre class="raw-json">${escapeHtml(pretty.slice(0, RAW_PREVIEW_LIMIT))}</pre>${pretty.length > RAW_PREVIEW_LIMIT ? note : ''}` };
+            } catch { /* not JSON */ }
+        }
+
+        if (/<\/?(p|br|a|i|b|em|strong|code|pre|ul|ol|li|blockquote|div|span)\b[^>]*>/i.test(body) && window.DOMPurify) {
+            const html = DOMPurify.sanitize(body, { ALLOWED_TAGS: RAW_HTML_TAGS, ALLOWED_ATTR: ['href'] });
+            return { format: 'html', html: html + note };
+        }
+
+        return { format: 'markdown', html: renderMarkdownSafe(body) + note };
+    };
+
+    // Build a case-insensitive RegExp for a Watcher label (Python-style "(?i)" prefixes stripped).
+    SauronApp.utils.watcherRegex = (label) => {
+        const watcher = (SauronApp.state.currentPatterns || []).find(p => p.label === label);
+        const source = watcher && watcher.pattern ? String(watcher.pattern).replace(/^\(\?[a-z]+\)/i, '') : '';
+        try {
+            if (source) return new RegExp(source, 'gi');
+        } catch { /* fall back to the label */ }
+        if (!label) return null;
+        return new RegExp(String(label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    };
+
+    // Wrap Watcher hits in <mark> inside an already-rendered element (text nodes only).
+    SauronApp.utils.highlightMatches = (root, regex) => {
+        if (!root || !regex) return 0;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        let hits = 0;
+        nodes.forEach(node => {
+            const value = node.nodeValue;
+            regex.lastIndex = 0;
+            if (!value || !regex.test(value)) return;
+            regex.lastIndex = 0;
+            const frag = document.createDocumentFragment();
+            let last = 0;
+            let m;
+            while ((m = regex.exec(value)) !== null) {
+                if (m[0] === '') { regex.lastIndex++; continue; }
+                frag.appendChild(document.createTextNode(value.slice(last, m.index)));
+                const mark = document.createElement('mark');
+                mark.className = 'watcher-hit';
+                mark.textContent = m[0];
+                frag.appendChild(mark);
+                last = m.index + m[0].length;
+                hits++;
+            }
+            frag.appendChild(document.createTextNode(value.slice(last)));
+            node.parentNode.replaceChild(frag, node);
+        });
+        return hits;
     };
 
     SauronApp.utils.safeUrl = (url) => {
@@ -314,10 +388,17 @@ function initializeApp() {
 
     // Shared Feed/Archive Card Renderer
     SauronApp.createFeedCard = (item, delay = 0, options = {}) => {
-        const { escapeHtml, renderMarkdownSafe, safeUrl } = SauronApp.utils;
+        const { escapeHtml, renderMarkdownSafe, safeUrl, isValidSummary, renderRawTextSmart } = SauronApp.utils;
         const { showImport = false, showRemove = false, hideRelated = false, hideSlack = false } = options;
         const card = document.createElement('article');
-        const isPending = item.summary_status === 'pending';
+
+        const cachedSummary = SauronApp.state.analysisCache && SauronApp.state.analysisCache.get(String(item.id));
+        if (!isValidSummary(item.ai_summary) && cachedSummary) {
+            item = { ...item, ai_summary: cachedSummary, summary_status: 'complete' };
+        }
+        const hasSummary = isValidSummary(item.ai_summary);
+        const isPending = !hasSummary && item.summary_status === 'pending';
+        const rawText = item.text ? String(item.text).trim() : '';
 
         card.className = 'feed-card rounded-xl p-5 card-enter-animation';
         if (delay > 0) card.style.animationDelay = `${Math.min(delay, 600)}ms`;
@@ -326,6 +407,8 @@ function initializeApp() {
         card.dataset.itemId = item.id;
         card.dataset.sourceName = item.source_name || '';
         card.dataset.itemData = JSON.stringify(item);
+        card.dataset.cardOptions = JSON.stringify(options);
+        card.dataset.analysis = hasSummary ? 'complete' : (isPending ? 'pending' : 'none');
 
         // Normalize timestamp (Unix seconds vs ISO string)
         let postDateObj = null;
@@ -368,7 +451,24 @@ function initializeApp() {
             ? `<div class="summary-content flex items-center text-amber-300/90 text-sm py-1">
                    <i class="fa-solid fa-circle-notch fa-spin mr-2.5"></i>Synthesizing AI intelligence summary...
                </div>`
-            : `<div class="summary-content markdown-content text-gray-200 text-sm">${renderMarkdownSafe(item.ai_summary || 'No summary available.')}</div>`;
+            : `<div class="summary-content markdown-content text-gray-200 text-sm">${renderMarkdownSafe(item.ai_summary)}</div>`;
+
+        const wordCount = rawText ? rawText.replace(/<[^>]+>/g, ' ').split(/\s+/).filter(Boolean).length : 0;
+        const rendered = rawText ? renderRawTextSmart(rawText) : null;
+        const formatLabel = rendered ? { json: 'JSON', html: 'HTML', markdown: 'Text' }[rendered.format] : '';
+        const rawMeta = rawText
+            ? `<span class="raw-meta">${formatLabel} · ${wordCount.toLocaleString()} word${wordCount === 1 ? '' : 's'}${wordCount >= 200 ? ` · ~${Math.round(wordCount / 230) || 1} min read` : ''}</span>`
+            : '';
+        const isLongRaw = rawText.length > 700;
+        const rawBodyHTML = rendered
+            ? `<div class="raw-content markdown-content ${isLongRaw ? 'raw-clamped' : ''}">${rendered.html}</div>
+               ${isLongRaw ? `<button type="button" class="raw-expand-btn"><i class="fa-solid fa-chevron-down mr-1"></i>Show full text</button>` : ''}`
+            : `<p class="text-xs text-gray-500 italic">No body text was captured for this match — the title is all there is. Open the source for context.</p>`;
+
+        const analyzeBtnHTML = `
+            <button type="button" class="generate-summary-btn ai-analyze-btn" title="Run AI analysis on demand (cached after the first run)">
+                <i class="fa-solid fa-wand-magic-sparkles mr-1.5"></i>AI Analysis
+            </button>`;
 
         const slackBtnHTML = hideSlack ? '' : `
                     <button type="button" class="send-to-slack-btn px-2.5 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${!webhookUrl || isPending ? 'disabled' : ''} title="${!webhookUrl ? 'Save a Slack Webhook URL in the header first' : 'Send alert to Slack'}">
@@ -387,14 +487,32 @@ function initializeApp() {
                         <i class="fa-solid fa-trash-can mr-1"></i>Remove
                     </button>`;
 
-        const rawTextSection = item.text && String(item.text).trim().length > 0
-            ? `<details class="mt-3 pt-2.5 border-t border-gray-800/80 group">
+        const rawTextSection = hasSummary && rawText
+            ? `<details class="mt-3 pt-2.5 border-t border-gray-800/80 group raw-details">
                    <summary class="text-xs font-medium text-gray-400 hover:text-gray-200 cursor-pointer select-none inline-flex items-center gap-1.5">
-                       <i class="fa-solid fa-code text-[11px] text-gray-500"></i>View Original Matched Payload
+                       <i class="fa-solid fa-align-left text-[11px] text-gray-500"></i>View Original Matched Content ${rawMeta}
                    </summary>
-                   <pre class="mt-2 p-3 rounded-lg bg-gray-950/90 border border-gray-800 text-xs text-gray-300 whitespace-pre-wrap break-words max-h-56 overflow-y-auto">${escapeHtml(String(item.text).slice(0, 4000))}${String(item.text).length > 4000 ? '\n\n… [Truncated in preview]' : ''}</pre>
+                   <div class="mt-2">${rawBodyHTML}</div>
                </details>`
             : '';
+
+        const analysisSection = hasSummary || isPending
+            ? `<div class="summary-container">
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-emerald-400/90 mb-1.5 flex items-center gap-1.5">
+                    <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>AI Analyst Brief
+                </div>
+                ${summaryHTML}
+            </div>
+            ${rawTextSection}`
+            : `<div class="summary-container raw-match-container">
+                <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
+                    <div class="text-[11px] font-semibold uppercase tracking-wider text-sky-300/90 flex items-center gap-1.5">
+                        <i class="fa-solid fa-align-left text-[10px]"></i>Matched Content ${rawMeta}
+                    </div>
+                    ${analyzeBtnHTML}
+                </div>
+                <div class="summary-content">${rawBodyHTML}</div>
+            </div>`;
 
         card.innerHTML = `
             <div class="flex flex-col sm:flex-row justify-between sm:items-start gap-2.5">
@@ -418,7 +536,7 @@ function initializeApp() {
                 </div>
 
                 <div class="flex items-center gap-2 flex-wrap justify-end">
-                    <button type="button" class="copy-summary-btn px-2 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="Copy AI summary">
+                    <button type="button" class="copy-summary-btn px-2 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="${hasSummary ? 'Copy AI summary' : 'Copy matched content'}">
                         <i class="fa-regular fa-copy"></i>
                     </button>
                     ${slackBtnHTML}
@@ -428,14 +546,15 @@ function initializeApp() {
                 </div>
             </div>
 
-            <div class="summary-container">
-                <div class="text-[11px] font-semibold uppercase tracking-wider text-emerald-400/90 mb-1.5 flex items-center gap-1.5">
-                    <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>AI Analyst Brief
-                </div>
-                ${summaryHTML}
-            </div>
-            ${rawTextSection}
+            ${analysisSection}
         `;
+
+        card.querySelectorAll('.raw-content a[href]').forEach(a => {
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+        });
+        const rawContent = card.querySelector('.raw-content');
+        if (rawContent) SauronApp.utils.highlightMatches(rawContent, SauronApp.utils.watcherRegex(item.matched_label));
         return card;
     };
 

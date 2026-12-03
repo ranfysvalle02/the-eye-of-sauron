@@ -209,6 +209,16 @@ function initUI(app) {
         const relatedBtn = e.target.closest('.find-related-btn');
         const importBtn = e.target.closest('.import-to-vault-btn');
         const removeVaultBtn = e.target.closest('.remove-from-vault-btn');
+        const expandBtn = e.target.closest('.raw-expand-btn');
+
+        if (expandBtn) {
+            const content = expandBtn.parentElement.querySelector('.raw-content');
+            const expanded = content.classList.toggle('raw-clamped') === false;
+            expandBtn.innerHTML = expanded
+                ? '<i class="fa-solid fa-chevron-up mr-1"></i>Show less'
+                : '<i class="fa-solid fa-chevron-down mr-1"></i>Show full text';
+            return;
+        }
 
         if (copyBtn) await handleCopySummary(copyBtn);
         if (sendBtn) await handleSendToSlack(sendBtn);
@@ -274,11 +284,14 @@ function initUI(app) {
         const card = btn.closest('.feed-card');
         if (!card) return;
         const itemData = JSON.parse(card.dataset.itemData);
-        const textToCopy = `${itemData.title || ''}\n${itemData.url || ''}\n\nAI Summary:\n${itemData.ai_summary || ''}`.trim();
+        const body = utils.isValidSummary(itemData.ai_summary)
+            ? `AI Summary:\n${itemData.ai_summary}`
+            : `Matched Content:\n${String(itemData.text || '').slice(0, 4000)}`;
+        const textToCopy = `${itemData.title || ''}\n${itemData.url || ''}\n\n${body}`.trim();
         try {
             await navigator.clipboard.writeText(textToCopy);
             btn.innerHTML = '<i class="fa-solid fa-check text-emerald-400"></i>';
-            app.notify('Copied summary to clipboard!', 'success');
+            app.notify('Copied to clipboard!', 'success');
             setTimeout(() => { btn.innerHTML = '<i class="fa-regular fa-copy"></i>'; }, 1800);
         } catch {
             app.notify('Could not access clipboard.', 'error');
@@ -288,7 +301,10 @@ function initUI(app) {
     async function handleFindRelated(btn) {
         const card = btn.closest('.feed-card');
         const itemData = JSON.parse(card.dataset.itemData);
-        const query = `${itemData.title || ''}\n${itemData.ai_summary || ''}`.trim();
+        const context = utils.isValidSummary(itemData.ai_summary)
+            ? itemData.ai_summary
+            : String(itemData.text || '').replace(/<[^>]+>/g, ' ').slice(0, 1500);
+        const query = `${itemData.title || ''}\n${context}`.trim();
 
         ui.relatedModalSourceTitle.textContent = `Sourced from: "${itemData.title || 'Selected Item'}"`;
         ui.relatedModalContent.innerHTML = `
@@ -381,30 +397,60 @@ function initUI(app) {
         }
     }
 
+    // Re-render every card showing this item (Live Feed, Matches, Vault) with its analysis.
+    function applySummaryToCards(itemId, summary) {
+        state.analysisCache.set(String(itemId), summary);
+        document.querySelectorAll(`.feed-card[data-item-id="${CSS.escape(String(itemId))}"]`).forEach(card => {
+            let itemData;
+            let options = {};
+            try { itemData = JSON.parse(card.dataset.itemData); } catch { return; }
+            try { options = JSON.parse(card.dataset.cardOptions || '{}'); } catch { options = {}; }
+            const fresh = app.createFeedCard({ ...itemData, ai_summary: summary, summary_status: 'complete' }, 0, options);
+            fresh.classList.remove('card-enter-animation');
+            fresh.style.display = card.style.display;
+            card.replaceWith(fresh);
+        });
+        updateAllSlackButtons();
+    }
+
     async function handleGenerateSummary(btn) {
         const card = btn.closest('.feed-card');
+        if (!card) return;
         const itemData = JSON.parse(card.dataset.itemData);
-        const summaryContent = card.querySelector('.summary-content');
+
+        const known = utils.isValidSummary(itemData.ai_summary)
+            ? itemData.ai_summary
+            : state.analysisCache.get(String(itemData.id));
+        if (known) {
+            applySummaryToCards(itemData.id, known);
+            return;
+        }
+
         btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i>';
+        btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin mr-1.5"></i>Analyzing…';
 
         try {
             const response = await fetch('/generate-summary', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(itemData),
+                body: JSON.stringify({
+                    id: itemData.id,
+                    title: itemData.title || '',
+                    text: itemData.text || '',
+                    matched_label: itemData.matched_label || '',
+                    source_name: itemData.source_name || '',
+                }),
             });
-            if (!response.ok) throw new Error('Failed to generate summary.');
-            const result = await response.json();
-            summaryContent.innerHTML = `<div class="markdown-content text-gray-200 text-sm">${utils.renderMarkdownSafe(result.ai_summary)}</div>`;
-            card.classList.remove('summary-pending');
-            card.dataset.itemData = JSON.stringify({ ...itemData, ai_summary: result.ai_summary, summary_status: 'complete' });
-            card.querySelectorAll('.find-related-btn, .copy-summary-btn').forEach(b => { b.disabled = false; });
-            updateAllSlackButtons();
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || !utils.isValidSummary(result.ai_summary)) {
+                throw new Error(result.error || 'AI analysis failed.');
+            }
+            applySummaryToCards(itemData.id, result.ai_summary);
+            app.notify(result.cached ? 'Loaded cached AI analysis — no budget used.' : 'AI analysis complete.', 'success');
         } catch (error) {
-            summaryContent.innerHTML = `<p class="text-red-400 text-xs">Error: ${utils.escapeHtml(error.message)}</p>`;
-            btn.textContent = 'Retry';
             btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-rotate-right mr-1.5"></i>Retry AI Analysis';
+            app.notify(error.message, 'error');
         }
     }
 
@@ -439,7 +485,7 @@ function initUI(app) {
 
     function doesCardMatchFilters(itemData) {
         const searchTerm = ui.feedSearchInput.value.trim().toLowerCase();
-        const searchMatch = !searchTerm || [itemData.title, itemData.by, itemData.ai_summary, itemData.source_name]
+        const searchMatch = !searchTerm || [itemData.title, itemData.by, itemData.ai_summary, itemData.text, itemData.source_name]
             .filter(Boolean)
             .join(' ')
             .toLowerCase()
@@ -644,18 +690,12 @@ function initUI(app) {
                 }
 
                 case 'summary_update': {
-                    const selector = `[data-item-id="${CSS.escape(String(data.id))}"]`;
-                    document.querySelectorAll(selector).forEach(card => {
-                        const summaryContent = card.querySelector('.summary-content');
-                        if (summaryContent) {
-                            summaryContent.innerHTML = `<div class="markdown-content text-gray-200 text-sm">${utils.renderMarkdownSafe(data.ai_summary)}</div>`;
-                        }
-                        card.classList.remove('summary-pending');
-                        card.querySelectorAll('.find-related-btn, .copy-summary-btn').forEach(b => { b.disabled = false; });
-                        const currentData = JSON.parse(card.dataset.itemData);
-                        card.dataset.itemData = JSON.stringify({ ...currentData, ai_summary: data.ai_summary, summary_status: 'complete' });
-                    });
-                    updateAllSlackButtons();
+                    if (!utils.isValidSummary(data.ai_summary)) break;
+                    const selector = `.feed-card[data-item-id="${CSS.escape(String(data.id))}"]`;
+                    const needsUpdate = [...document.querySelectorAll(selector)]
+                        .some(card => card.dataset.analysis !== 'complete');
+                    if (needsUpdate) applySummaryToCards(data.id, data.ai_summary);
+                    else state.analysisCache.set(String(data.id), data.ai_summary);
                     break;
                 }
             }

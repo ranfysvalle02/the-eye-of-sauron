@@ -83,6 +83,77 @@ body {
     margin-bottom: 0;
 }
 
+/* Raw matched content (shown before/without AI analysis) */
+.raw-content {
+    position: relative;
+    color: #d1d5db;
+    font-size: 0.86rem;
+    line-height: 1.62;
+    overflow-wrap: anywhere;
+}
+.raw-content a { color: #6ee7b7; text-decoration: underline; text-underline-offset: 2px; }
+.raw-content ul, .raw-content ol { padding-left: 1.25rem; margin: 0.35rem 0; list-style: revert; }
+.raw-content blockquote { border-left: 3px solid #334155; padding-left: 0.75rem; color: #9ca3af; margin: 0.4rem 0; }
+.raw-content h1, .raw-content h2, .raw-content h3, .raw-content h4 { font-weight: 600; color: #f3f4f6; margin: 0.6rem 0 0.3rem; }
+.raw-content img { display: none; }
+.raw-content.raw-clamped { max-height: 13.5rem; overflow: hidden; }
+.raw-content.raw-clamped::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 3.5rem;
+    background: linear-gradient(to bottom, rgba(21, 28, 40, 0), rgba(21, 28, 40, 0.97));
+    pointer-events: none;
+}
+.raw-json {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.74rem;
+    white-space: pre-wrap;
+    max-height: 22rem;
+    overflow: auto;
+}
+.raw-meta {
+    margin-left: 0.4rem;
+    font-size: 0.66rem;
+    font-weight: 500;
+    letter-spacing: normal;
+    text-transform: none;
+    color: #6b7280;
+}
+.raw-truncated-note { font-size: 0.72rem; color: #6b7280; font-style: italic; margin-top: 0.5rem; }
+.raw-expand-btn {
+    margin-top: 0.4rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #7dd3fc;
+    background: none;
+    border: none;
+    cursor: pointer;
+}
+.raw-expand-btn:hover { color: #e0f2fe; }
+mark.watcher-hit {
+    background: rgba(0, 237, 100, 0.18);
+    color: #bbf7d0;
+    border-radius: 3px;
+    padding: 0 2px;
+    box-shadow: inset 0 -1px 0 rgba(0, 237, 100, 0.55);
+}
+.ai-analyze-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.3rem 0.75rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    border-radius: 0.5rem;
+    color: #ecfdf5;
+    background: linear-gradient(135deg, #047857, #4338ca);
+    border: 1px solid rgba(110, 231, 183, 0.35);
+    box-shadow: 0 0 0 0 rgba(0, 237, 100, 0);
+    transition: box-shadow 0.2s ease, filter 0.2s ease;
+}
+.ai-analyze-btn:hover:not(:disabled) { filter: brightness(1.15); box-shadow: 0 0 14px rgba(0, 237, 100, 0.25); }
+.ai-analyze-btn:disabled { opacity: 0.7; cursor: wait; }
+
 .hidden { display: none !important; }
 
 /* Modals */

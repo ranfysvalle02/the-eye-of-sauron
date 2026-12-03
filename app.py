@@ -15,6 +15,7 @@ import html
 import socket
 import ipaddress
 from urllib.parse import urlparse, quote
+from collections import OrderedDict
 from functools import wraps, reduce
 import operator
 from datetime import datetime, timezone, timedelta
@@ -188,10 +189,8 @@ TOKEN_VERIFY_CACHE: dict[str, tuple[str, float]] = {}  # token_hash -> (user_key
 
 MAX_WORKERS = int(os.getenv("MAX_WORKERS", 5))
 PAGES_PER_SCAN = 10
-MAX_AI_WORKERS = int(os.getenv("MAX_AI_WORKERS", 5))
 
 global_executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix='SauronScanner')
-ai_executor = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_AI_WORKERS, thread_name_prefix='SauronAIWorker')
 
 # --- Default Configuration Seeds ---
 DEFAULT_PATTERNS = json.dumps([
@@ -821,6 +820,49 @@ def get_llm_summary(prompt_text: str, workspace: UserWorkspace | None = None, us
             return f"[Error calling LLM: {e}]"
 
 
+def is_valid_summary(summary) -> bool:
+    return isinstance(summary, str) and bool(summary.strip()) and not summary.startswith(("[Error:", "[Status:"))
+
+
+def build_item_analysis_prompt(title, text, matched_label, source_name) -> str:
+    safe_title = str(title or '')[:500]
+    safe_body = str(text or '')[:MAX_LLM_CONTENT_CHARS]
+    return (f"## Matched Keyword\n`{matched_label}`\n\n"
+            f"## API Content to Analyze (from {source_name})\n\n"
+            f"Title: {safe_title}\n\nContent:\n{safe_body}")
+
+
+# In-process LRU of AI analyses keyed by prompt hash. Backs up the MongoDB cache (and
+# covers deployments without MongoDB) so identical content is never paid for twice.
+SUMMARY_CACHE_MAX = int(os.getenv("SUMMARY_CACHE_MAX", 1000))
+_summary_cache: "OrderedDict[str, str]" = OrderedDict()
+_summary_cache_lock = threading.Lock()
+
+
+def _summary_cache_key(prompt_text: str) -> str:
+    return hashlib.sha256(prompt_text.encode('utf-8')).hexdigest()
+
+
+def summary_cache_get(prompt_text: str) -> str | None:
+    key = _summary_cache_key(prompt_text)
+    with _summary_cache_lock:
+        summary = _summary_cache.get(key)
+        if summary is not None:
+            _summary_cache.move_to_end(key)
+        return summary
+
+
+def summary_cache_put(prompt_text: str, summary: str) -> None:
+    if not is_valid_summary(summary):
+        return
+    key = _summary_cache_key(prompt_text)
+    with _summary_cache_lock:
+        _summary_cache[key] = summary
+        _summary_cache.move_to_end(key)
+        while len(_summary_cache) > SUMMARY_CACHE_MAX:
+            _summary_cache.popitem(last=False)
+
+
 def process_and_queue_api_item(item, matched_label, source_config, workspace: UserWorkspace, user_key: str):
     mappings = source_config.get('fieldMappings', {})
     item_id_from_source = get_nested_value(item, mappings.get('id'))
@@ -852,7 +894,7 @@ def process_and_queue_api_item(item, matched_label, source_config, workspace: Us
                 "id": unique_item_id, "type": "api_item", "source_name": source_config['name'],
                 "by": existing_doc.get('by'), "time": unix_timestamp,
                 "title": existing_doc.get('title'), "url": existing_doc.get('url'),
-                "text": existing_doc.get('text'),
+                "text": existing_doc.get('text'), "ai_summary": existing_doc['ai_summary'],
                 "matched_label": matched_label, "processed_at": datetime.now(timezone.utc).isoformat(),
                 "summary_status": "complete"
             }
@@ -860,7 +902,7 @@ def process_and_queue_api_item(item, matched_label, source_config, workspace: Us
             update_queue.put({"type": "summary_update", "id": unique_item_id, "ai_summary": existing_doc['ai_summary']}, user_key=user_key)
             return
 
-    logging.info(f"✅ NEW/UNSUMMARIZED: Item '{unique_item_id}' matched '{matched_label}'. Queueing for summary.")
+    logging.info(f"✅ NEW MATCH: Item '{unique_item_id}' matched '{matched_label}'. Stored raw; AI analysis is on-demand.")
     log_event_and_update_stats("item_matched", {
         "sourceName": source_config.get('name'), "matchedLabel": matched_label, "itemId": str(item_id_from_source)
     }, user_key=user_key)
@@ -906,66 +948,39 @@ def process_and_queue_api_item(item, matched_label, source_config, workspace: Us
         "id": unique_item_id, "type": "api_item", "source_name": source_config['name'],
         "by": by_val, "time": unix_timestamp, "title": title_val, "url": url_val,
         "text": text_val, "matched_label": matched_label,
-        "processed_at": datetime.now(timezone.utc).isoformat(), "summary_status": "pending"
+        "processed_at": datetime.now(timezone.utc).isoformat(), "summary_status": "not_analyzed"
     }
+
+    # AI analysis is on-demand (/generate-summary) to protect the LLM budget. Reuse any
+    # in-memory analysis of identical content; otherwise persist the raw match only.
+    cached_summary = summary_cache_get(build_item_analysis_prompt(title_val, text_val, matched_label, source_config['name']))
+    if cached_summary:
+        item_data["ai_summary"] = cached_summary
+        item_data["summary_status"] = "complete"
+
+    if content_collection is not None:
+        doc_to_store = {
+            "title": title_val,
+            "url": url_val,
+            "by": by_val,
+            "time": datetime.fromtimestamp(unix_timestamp, tz=timezone.utc),
+            "source_name": source_config['name'],
+            "matched_label": matched_label,
+            "text": text_val,
+        }
+        if cached_summary:
+            doc_to_store["ai_summary"] = cached_summary
+        try:
+            content_collection.update_one(
+                {'_id': unique_item_id},
+                {'$set': doc_to_store, '$addToSet': {'owner_keys': user_key}},
+                upsert=True
+            )
+            logging.info(f"📝 Stored raw match {unique_item_id}.")
+        except Exception as e:
+            logging.error(f"❌ Failed to store match {unique_item_id}: {e}")
+
     update_queue.put(item_data, user_key=user_key)
-
-    def generate_summary_and_update():
-        if workspace.is_manually_paused.is_set() or workspace.is_scan_cancelled.is_set():
-            logging.info(f"Summary generation for item {item_data['id']} halted due to pause/cancel.")
-            with workspace.processed_ids_lock:
-                workspace.processed_ids.discard(unique_item_id)
-            return
-
-        safe_title = (str(item_data['title'] or ''))[:500]
-        safe_body = (str(item_data['text'] or ''))[:MAX_LLM_CONTENT_CHARS]
-
-        content_to_summarize = f"Title: {safe_title}\n\nContent:\n{safe_body}"
-        prompt_text = (f"## Matched Keyword\n`{matched_label}`\n\n"
-                       f"## API Content to Analyze (from {source_config['name']})\n\n{content_to_summarize}")
-
-        ai_summary = get_llm_summary(prompt_text, workspace=workspace, user_key=user_key)
-
-        summary_successful = not ai_summary.startswith(("[Error:", "[Status:"))
-        log_event_and_update_stats("summary_generated", {
-            "sourceName": source_config.get('name'), "itemId": item_data["id"],
-            "success": summary_successful, "error": ai_summary if not summary_successful else None
-        }, user_key=user_key)
-
-        if not summary_successful:
-            with workspace.processed_ids_lock:
-                workspace.processed_ids.discard(unique_item_id)
-
-        if summary_successful and content_collection is not None:
-            text_to_embed = f"Title: {safe_title}\nSummary: {ai_summary}"
-            embedding = get_embedding(text_to_embed, input_type="document")
-
-            doc_to_store = {
-                "title": item_data['title'],
-                "url": item_data['url'],
-                "by": item_data['by'],
-                "time": datetime.fromtimestamp(item_data['time'], tz=timezone.utc),
-                "source_name": item_data['source_name'],
-                "matched_label": matched_label,
-                "ai_summary": ai_summary,
-                "text": item_data['text']
-            }
-
-            if embedding:
-                doc_to_store["content_embedding"] = embedding
-            try:
-                content_collection.update_one(
-                    {'_id': item_data['id']},
-                    {'$set': doc_to_store, '$addToSet': {'owner_keys': user_key}},
-                    upsert=True
-                )
-                logging.info(f"📝 Stored item {item_data['id']} for hybrid search.")
-            except Exception as e:
-                logging.error(f"❌ Failed to store item {item_data['id']} for hybrid search: {e}")
-
-        update_queue.put({"type": "summary_update", "id": item_data["id"], "ai_summary": ai_summary}, user_key=user_key)
-
-    ai_executor.submit(generate_summary_and_update)
 
 
 def check_if_item_matches(item, source_config, workspace: UserWorkspace):
@@ -1400,26 +1415,71 @@ def scan_all_sources():
 @app.route('/generate-summary', methods=['POST'])
 @require_mstash_auth
 def generate_summary():
-    ws: UserWorkspace = g.workspace
     user_key: str = g.user_key
 
     data = request.get_json(silent=True)
     if not data or not all(k in data for k in ['title', 'text', 'matched_label', 'source_name']):
         return jsonify({"error": "Missing required data for summary generation."}), 400
 
+    item_id = str(data.get('id') or '')[:300]
+    prompt_text = build_item_analysis_prompt(data['title'], data['text'], data['matched_label'], data['source_name'])
+
+    def cached_response(summary: str):
+        resp = jsonify({"ai_summary": summary, "cached": True})
+        resp.headers['X-Sauron-Cache'] = 'hit'
+        return resp
+
+    # Cache-first: a stored analysis for this item, or identical content, costs no LLM budget or quota.
+    if item_id and content_collection is not None:
+        try:
+            existing = content_collection.find_one({'_id': item_id}, {'ai_summary': 1})
+            if existing and is_valid_summary(existing.get('ai_summary')):
+                summary_cache_put(prompt_text, existing['ai_summary'])
+                return cached_response(existing['ai_summary'])
+        except Exception as e:
+            logging.warning(f"Summary cache lookup failed for {item_id}: {e}")
+
+    cached_summary = summary_cache_get(prompt_text)
+    if cached_summary:
+        _persist_item_analysis(item_id, data['title'], cached_summary, user_key)
+        return cached_response(cached_summary)
+
     allowed, _ = enforce_server_daily_quota(user_key, "summaries", USER_DAILY_SUMMARIES)
     if not allowed:
         return jsonify({"error": f"Daily limit of {USER_DAILY_SUMMARIES} manual summaries reached."}), 429
 
-    safe_title = str(data['title'] or '')[:500]
-    safe_text = str(data['text'] or '')[:MAX_LLM_CONTENT_CHARS]
+    # Explicit user request: don't tie it to the scan's pause state (global rate-limit pauses still apply).
+    summary = get_llm_summary(prompt_text, user_key=user_key)
+    success = is_valid_summary(summary)
+    log_event_and_update_stats("summary_generated", {
+        "sourceName": data.get('source_name'), "itemId": item_id,
+        "success": success, "error": None if success else summary
+    }, user_key=user_key)
+    if not success:
+        return jsonify({"error": summary.strip('[]')}), 502
 
-    content_to_summarize = f"Title: {safe_title}\n\nContent:\n{safe_text}"
-    prompt_text = (f"## Matched Keyword\n`{data['matched_label']}`\n\n"
-                   f"## API Content to Analyze (from {data['source_name']})\n\n{content_to_summarize}")
+    summary_cache_put(prompt_text, summary)
+    _persist_item_analysis(item_id, data['title'], summary, user_key)
+    resp = jsonify({"ai_summary": summary, "cached": False})
+    resp.headers['X-Sauron-Cache'] = 'miss'
+    return resp
 
-    summary = get_llm_summary(prompt_text, workspace=ws, user_key=user_key)
-    return jsonify({"ai_summary": summary})
+
+def _persist_item_analysis(item_id: str, title, summary: str, user_key: str) -> None:
+    """Write an on-demand analysis back to stored matches (and the user's vault copy) so it is reused."""
+    if not item_id or (content_collection is None and vault_collection is None):
+        return
+    update = {"ai_summary": summary, "summary_generated_at": datetime.now(timezone.utc)}
+    embedding = get_embedding(f"Title: {str(title or '')[:500]}\nSummary: {summary}", input_type="document")
+    if embedding:
+        update["content_embedding"] = embedding
+    try:
+        if content_collection is not None:
+            content_collection.update_one({'_id': item_id}, {'$set': update, '$addToSet': {'owner_keys': user_key}})
+        if vault_collection is not None:
+            vault_collection.update_many({'owner_key': user_key, 'item_id': item_id}, {'$set': update})
+    except Exception as e:
+        logging.error(f"❌ Failed to persist analysis for {item_id}: {e}")
 
 
 def _serialize_item(doc: dict) -> dict:
@@ -1454,7 +1514,7 @@ def _hybrid_search_pipeline(query_embedding, query, text_index, vector_index, li
                     }}
                 ],
                 "fullTextPipeline": [
-                    {"$search": {"index": text_index, "text": {"query": query, "path": ["title", "ai_summary"]}}},
+                    {"$search": {"index": text_index, "text": {"query": query, "path": ["title", "ai_summary", "text"]}}},
                     {"$limit": 20},
                 ],
             }},
@@ -1766,13 +1826,18 @@ def send_to_slack():
         item_url = item.get('url')
         author = item.get('by', 'N/A')
         post_time = datetime.fromtimestamp(item.get('time', 0), tz=timezone.utc).strftime('%B %d, %Y at %I:%M %p UTC')
-        ai_summary = item.get('ai_summary', 'No summary available.')
+        ai_summary = item.get('ai_summary')
+        summary_heading = "AI Summary"
+        if not is_valid_summary(ai_summary):
+            summary_heading = "Excerpt"
+            excerpt = html.unescape(re.sub(r'<[^>]+>', ' ', str(item.get('text') or ''))).strip()
+            ai_summary = (excerpt[:600] + ('…' if len(excerpt) > 600 else '')) or 'No content available.'
         formatted_summary = ai_summary.replace('\n', '\n> ')
 
         slack_payload = {"blocks": [
             {"type": "header", "text": {"type": "plain_text", "text": f"New '{item.get('matched_label', 'N/A')}' Mention from {source_name}"[:150]}},
             {"type": "section", "text": {"type": "mrkdwn", "text": f"*<{item_url}|{title}>*" if item_url else f"*{title}*"}},
-            {"type": "section", "text": {"type": "mrkdwn", "text": f"*AI Summary:*\n> {formatted_summary}"}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": f"*{summary_heading}:*\n> {formatted_summary}"}},
             {"type": "context", "elements": [
                 {"type": "mrkdwn", "text": f"*Author:* `{author}`"},
                 {"type": "mrkdwn", "text": f"*Posted:* {post_time}"},
@@ -1879,7 +1944,8 @@ def get_matches():
             regex_pattern = re.compile(re.escape(search_query[:200]), re.IGNORECASE)
             query_filter['$or'] = [
                 {'title': {'$regex': regex_pattern}},
-                {'ai_summary': {'$regex': regex_pattern}}
+                {'ai_summary': {'$regex': regex_pattern}},
+                {'text': {'$regex': regex_pattern}}
             ]
 
         total_items = content_collection.count_documents(query_filter)

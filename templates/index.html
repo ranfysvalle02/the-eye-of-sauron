@@ -424,7 +424,7 @@
                 <div class="glass-toolbar z-10 py-3 mb-4 border-y brand-border flex items-center gap-2.5 flex-wrap shrink-0">
                     <div id="matches-search-wrap" class="search-eye-wrap relative flex-grow min-w-[220px]">
                         <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500 text-xs"></i>
-                        <input type="search" id="matches-search-input" placeholder="Search stored titles & summaries (or toggle Hybrid AI Search)..."
+                        <input type="search" id="matches-search-input" placeholder="Search stored titles, content & summaries (or toggle Hybrid AI Search)..."
                             class="w-full py-2 pl-9 pr-11 text-sm rounded-lg bg-gray-900/90 border brand-border text-gray-100 placeholder-gray-500 focus:outline-none focus:border-emerald-500 transition-colors">
                         <span class="search-eye-slot"><img class="search-eye" src="{{ url_for('static', filename='d-eye.png') }}" alt=""></span>
                     </div>
@@ -1296,11 +1296,22 @@
                 return send();
             }
 
-            // 4. Enforce Daily Manual Summaries quota (50 / UTC day)
+            // 4. Enforce Daily Manual Summaries quota (50 / UTC day). Cache hits cost no AI
+            // budget, so usage is only recorded once the server reports a fresh analysis.
             if (url.startsWith('/generate-summary')) {
-                const allowed = await consumeDailyQuota('summaries', USER_LIMITS.DAILY_MANUAL_SUMMARIES, 'manual AI summaries');
-                if (!allowed) return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_MANUAL_SUMMARIES} summaries reached.`);
-                return send();
+                if (!isSignedIn()) {
+                    openAuthModal('login', 'Sign in to run AI analysis.');
+                    return syntheticError('Authentication required.', 401);
+                }
+                if ((quotaState.summaries || 0) >= USER_LIMITS.DAILY_MANUAL_SUMMARIES) {
+                    toast(`Daily limit reached: ${USER_LIMITS.DAILY_MANUAL_SUMMARIES} AI analyses per UTC day.`, 'warning');
+                    return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_MANUAL_SUMMARIES} summaries reached.`);
+                }
+                const res = await send();
+                if (res.ok && res.headers.get('X-Sauron-Cache') !== 'hit') {
+                    await consumeDailyQuota('summaries', USER_LIMITS.DAILY_MANUAL_SUMMARIES, 'AI analyses');
+                }
+                return res;
             }
 
             // 5. Enforce Daily Hybrid Searches quota (60 / UTC day)

@@ -4,7 +4,7 @@
 
 We’ve all been there: you open your laptop to a tidal wave of updates—new projects launched, fresh commentary on the latest frameworks, and passionate debates about emerging tech. Blink, and you risk missing the next big thing. In a landscape where yesterday’s story is old news by lunchtime, it’s easy to feel out of the loop.
 
-Imagine having a personal research assistant who never sleeps. Behold **“The Eye of Sauron”**—an AI sentinel inspired by the all-seeing tower from Tolkien’s legend. This project constantly scans the web for your chosen keywords, highlights hidden gems, and serves up bite-sized insights you can act on in seconds. Instead of endless scrolling, this tool quietly monitors sources like Hacker News, seeking out mentions of “MongoDB” or “OpenAI,” and automatically generating concise summaries of each matching post.
+Imagine having a personal research assistant who never sleeps. Behold **“The Eye of Sauron”**—an AI sentinel inspired by the all-seeing tower from Tolkien’s legend. This project constantly scans the web for your chosen keywords, highlights hidden gems, and serves up bite-sized insights you can act on in seconds. Instead of endless scrolling, this tool quietly monitors sources like Hacker News, seeking out mentions of “MongoDB” or “OpenAI,” and surfacing each matching post with its original content—ready for a concise AI summary whenever you ask for one.
 
 Why does this matter so much right now? Tech is moving at warp speed. If you’re juggling project deadlines or forging a startup strategy, digesting all that information can feel like a full-time job. This platform zeroes in on *only* what matters and packages it neatly, so you can shift from “catching up” to “charting the next move.”
 
@@ -20,6 +20,10 @@ npm run build:css
 ```
 
 Commit the updated `static/tailwind.css` with your changes. For continuous rebuilding during development, use `npm run watch:css`.
+
+## On-demand AI analysis
+
+Scans never call the LLM. Each match is stored and shown with its original content (HTML is sanitized, Markdown rendered, JSON pretty-printed, and Watcher hits highlighted). Click **AI Analysis** on a card to summarize it. Analyses are cached in MongoDB with the stored match (plus an in-process cache bounded by `SUMMARY_CACHE_MAX`, default 1000), so a previously analyzed item—or identical content—returns instantly without using LLM budget or the daily AI analysis quota.
 
 The app requires an m-stash account before opening a workspace. Signing out clears the browser's cached Watchers, API Sources, Slack webhook, and auto-scan setting; sign in again to restore the saved workspace. Run the authentication regression tests with `node --test tests/auth-lifecycle.test.cjs`.
 

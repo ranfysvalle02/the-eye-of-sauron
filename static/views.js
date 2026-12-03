@@ -460,7 +460,7 @@ function initViews(app) {
                 ui.matchesStandardControls.classList.toggle('hidden', state.matchesState.hybridMode);
                 ui.matchesSearchInput.placeholder = state.matchesState.hybridMode
                     ? 'Ask or describe a concept for Hybrid Vector + BM25 Search...'
-                    : 'Search stored titles & summaries (or toggle Hybrid AI Search)...';
+                    : 'Search stored titles, content & summaries (or toggle Hybrid AI Search)...';
                 ui.matchesSearchInput.focus();
                 fetchMatches(true);
             });

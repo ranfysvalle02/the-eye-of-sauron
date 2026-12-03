@@ -1,188 +1,392 @@
 // --- Main Application Orchestrator ---
-// Defines the shared app structure and initializes all modules.
+// Defines shared namespace, safe HTML/Markdown utilities, toast notifications, and card factory.
 
-// Global namespace for the app to share UI elements, state, and utilities
 const SauronApp = {
- ui: {},
- state: {},
- utils: {},
+    ui: {},
+    state: {},
+    utils: {},
 };
 
-// This function is called by leader.js once a tab is elected leader.
 function initializeApp() {
- console.log(`Tab ${myTabId}: Initializing application...`);
+    console.log(`Tab ${myTabId}: Initializing application...`);
 
- // 1. Cache all UI elements into the shared object
- SauronApp.ui = {
-  scannerView: document.getElementById('scanner-view'),
-  feedContainer: document.getElementById('feed-container'),
-  feedControls: document.getElementById('feed-controls'),
-  feedSearchInput: document.getElementById('feed-search-input'),
-  clearFeedBtn: document.getElementById('clear-feed-btn'),
-  scanTabsContainer: document.getElementById('scan-tabs-container'),
-  feedPanesContainer: document.getElementById('feed-panes-container'),
-  statusText: document.getElementById('status-text'),
-  statusDot: document.getElementById('status-dot'),
-  placeholder: document.getElementById('placeholder'),
-  controlsContainer: document.getElementById('controls-container'),
-  globalStopBtn: document.getElementById('global-stop-btn'),
-  slackWebhookUrlInput: document.getElementById('slack-webhook-url'),
-  saveWebhookBtn: document.getElementById('save-webhook-btn'),
-  configStatusContainer: document.getElementById('config-status-container'),
-  configStatusBtn: document.getElementById('config-status-btn'),
-  configPopover: document.getElementById('config-popover'),
-  resetConfigBtn: document.getElementById('reset-config-btn'),
-  listenersList: document.getElementById('listeners-list'),
-  listenerModal: document.getElementById('listener-modal'),
-  listenerForm: document.getElementById('listener-form'),
-  listenerModalTitle: document.getElementById('listener-modal-title'),
-  listenerLabelInput: document.getElementById('listener-label'),
-  listenerPatternInput: document.getElementById('listener-pattern'),
-  originalListenerLabelInput: document.getElementById('original-listener-label'),
-  showAddListenerModalBtn: document.getElementById('show-add-listener-modal-btn'),
-  cancelListenerBtn: document.getElementById('cancel-listener-btn'),
-  saveListenerBtn: document.getElementById('save-listener-btn'),
-  listenerLabelError: document.getElementById('listener-label-error'),
-  listenerPatternError: document.getElementById('listener-pattern-error'),
-  regexValidityIndicator: document.getElementById('regex-validity-indicator'),
-  regexTestString: document.getElementById('regex-test-string'),
-  regexTestResult: document.getElementById('regex-test-result'),
-  sourcesList: document.getElementById('sources-list'),
-  sourceModal: document.getElementById('source-modal'),
-  sourceForm: document.getElementById('source-form'),
-  sourceModalTitle: document.getElementById('source-modal-title'),
-  originalSourceNameInput: document.getElementById('original-source-name'),
-  sourceNameInput: document.getElementById('source-name'),
-  sourceApiUrlInput: document.getElementById('source-api-url'),
-  sourceDataRootInput: document.getElementById('source-data-root'),
-  sourceFieldsToCheckTextarea: document.getElementById('source-fields-to-check'),
-  fieldsToCheckContainer: document.getElementById('fields-to-check-container'),
-  sourceFieldMappingsTextarea: document.getElementById('source-field-mappings'),
-  showAddSourceModalBtn: document.getElementById('show-add-source-modal-btn'),
-  cancelSourceBtn: document.getElementById('cancel-source-btn'),
-  saveSourceBtn: document.getElementById('save-source-btn'),
-  globalScanControlBtn: document.getElementById('global-scan-control-btn'),
-  fetchPreviewBtn: document.getElementById('fetch-preview-btn'),
-  sourcePreviewContainer: document.getElementById('source-preview-container'),
-  previewStatus: document.getElementById('preview-status'),
-  previewContent: document.getElementById('preview-content'),
-  selectedPathDisplay: document.getElementById('selected-path-display'),
-  interactivePreviewItem: document.getElementById('interactive-preview-item'),
-  rawJsonPreview: document.getElementById('raw-json-preview'),
-  mappingInputsContainer: document.getElementById('mapping-inputs-container'),
-  presetInputContainer: document.getElementById('preset-input-container'),
-  presetInputLabel: document.getElementById('preset-input-label'),
-  presetInput: document.getElementById('preset-input'),
-  applyPresetBtn: document.getElementById('apply-preset-btn'),
-  dashboardView: document.getElementById('dashboard-view'),
-  analyticsDatePicker: document.getElementById('analytics-date-picker'),
-  localStorageControls: document.getElementById('local-storage-controls'),
-  clearLocalDashboardBtn: document.getElementById('clear-local-dashboard-btn'),
-  kpiScansStarted: document.getElementById('kpi-scans-started'),
-  kpiItemsMatched: document.getElementById('kpi-items-matched'),
-  kpiSummariesGenerated: document.getElementById('kpi-summaries-generated'),
-  relatedModal: document.getElementById('related-modal'),
-  relatedModalSourceTitle: document.getElementById('related-modal-source-title'),
-  relatedModalContent: document.getElementById('related-modal-content'),
-  cancelRelatedBtn: document.getElementById('cancel-related-btn'),
-  filterBtn: document.getElementById('filter-btn'),
-  filterPopover: document.getElementById('filter-popover'),
-  filterCountBadge: document.getElementById('filter-count-badge'),
-  sourceFiltersContainer: document.getElementById('source-filters-container'),
-  labelFiltersContainer: document.getElementById('label-filters-container'),
-  clearFiltersBtn: document.getElementById('clear-filters-btn'),
-  matchesView: document.getElementById('matches-view'),
-  matchesSearchInput: document.getElementById('matches-search-input'),
-  matchesFilterBtn: document.getElementById('matches-filter-btn'),
-  matchesFilterPopover: document.getElementById('matches-filter-popover'),
-  matchesFilterCountBadge: document.getElementById('matches-filter-count-badge'),
-  matchesSourceFiltersContainer: document.getElementById('matches-source-filters-container'),
-  matchesClearFiltersBtn: document.getElementById('matches-clear-filters-btn'),
-  matchesSortSelect: document.getElementById('matches-sort-select'),
-  matchesResultsContainer: document.getElementById('matches-results-container'),
-  matchesPlaceholder: document.getElementById('matches-placeholder'),
- };
+    // 1. Cache all DOM references
+    SauronApp.ui = {
+        toastContainer: document.getElementById('toast-container'),
+        scannerView: document.getElementById('scanner-view'),
+        feedContainer: document.getElementById('feed-container'),
+        feedControls: document.getElementById('feed-controls'),
+        feedSearchInput: document.getElementById('feed-search-input'),
+        feedSortSelect: document.getElementById('feed-sort-select'),
+        clearFeedBtn: document.getElementById('clear-feed-btn'),
+        scanTabsContainer: document.getElementById('scan-tabs-container'),
+        feedPanesContainer: document.getElementById('feed-panes-container'),
+        liveFeedCountPill: document.getElementById('live-feed-count-pill'),
+        statusText: document.getElementById('status-text'),
+        statusDot: document.getElementById('status-dot'),
+        placeholder: document.getElementById('placeholder'),
+        controlsContainer: document.getElementById('controls-container'),
+        globalStopBtn: document.getElementById('global-stop-btn'),
+        slackWebhookUrlInput: document.getElementById('slack-webhook-url'),
+        saveWebhookBtn: document.getElementById('save-webhook-btn'),
+        configStatusContainer: document.getElementById('config-status-container'),
+        configStatusBtn: document.getElementById('config-status-btn'),
+        configPopover: document.getElementById('config-popover'),
+        resetConfigBtn: document.getElementById('reset-config-btn'),
+        watchersCountBadge: document.getElementById('watchers-count-badge'),
+        sourcesCountBadge: document.getElementById('sources-count-badge'),
+        listenersList: document.getElementById('listeners-list'),
+        listenerModal: document.getElementById('listener-modal'),
+        listenerForm: document.getElementById('listener-form'),
+        listenerModalTitle: document.getElementById('listener-modal-title'),
+        listenerLabelInput: document.getElementById('listener-label'),
+        listenerPatternInput: document.getElementById('listener-pattern'),
+        originalListenerLabelInput: document.getElementById('original-listener-label'),
+        showAddListenerModalBtn: document.getElementById('show-add-listener-modal-btn'),
+        cancelListenerBtn: document.getElementById('cancel-listener-btn'),
+        closeListenerXBtn: document.getElementById('close-listener-x-btn'),
+        saveListenerBtn: document.getElementById('save-listener-btn'),
+        listenerLabelError: document.getElementById('listener-label-error'),
+        listenerPatternError: document.getElementById('listener-pattern-error'),
+        regexValidityIndicator: document.getElementById('regex-validity-indicator'),
+        regexTestString: document.getElementById('regex-test-string'),
+        regexTestResult: document.getElementById('regex-test-result'),
+        sourcesList: document.getElementById('sources-list'),
+        sourceModal: document.getElementById('source-modal'),
+        sourceForm: document.getElementById('source-form'),
+        sourceModalTitle: document.getElementById('source-modal-title'),
+        originalSourceNameInput: document.getElementById('original-source-name'),
+        sourceNameInput: document.getElementById('source-name'),
+        sourceApiUrlInput: document.getElementById('source-api-url'),
+        sourceDataRootInput: document.getElementById('source-data-root'),
+        sourceZeroIndexedCheckbox: document.getElementById('source-zero-indexed'),
+        sourceFieldsToCheckTextarea: document.getElementById('source-fields-to-check'),
+        fieldsToCheckContainer: document.getElementById('fields-to-check-container'),
+        manualFieldToCheckInput: document.getElementById('manual-field-to-check-input'),
+        addManualFieldBtn: document.getElementById('add-manual-field-btn'),
+        sourceFieldMappingsTextarea: document.getElementById('source-field-mappings'),
+        showAddSourceModalBtn: document.getElementById('show-add-source-modal-btn'),
+        cancelSourceBtn: document.getElementById('cancel-source-btn'),
+        closeSourceXBtn: document.getElementById('close-source-x-btn'),
+        saveSourceBtn: document.getElementById('save-source-btn'),
+        globalScanControlBtn: document.getElementById('global-scan-control-btn'),
+        fetchPreviewBtn: document.getElementById('fetch-preview-btn'),
+        sourcePreviewContainer: document.getElementById('source-preview-container'),
+        previewStatus: document.getElementById('preview-status'),
+        previewContent: document.getElementById('preview-content'),
+        selectedPathDisplay: document.getElementById('selected-path-display'),
+        interactivePreviewItem: document.getElementById('interactive-preview-item'),
+        rawJsonPreview: document.getElementById('raw-json-preview'),
+        mappingInputsContainer: document.getElementById('mapping-inputs-container'),
+        presetInputContainer: document.getElementById('preset-input-container'),
+        presetInputLabel: document.getElementById('preset-input-label'),
+        presetInput: document.getElementById('preset-input'),
+        applyPresetBtn: document.getElementById('apply-preset-btn'),
+        dashboardView: document.getElementById('dashboard-view'),
+        analyticsDatePicker: document.getElementById('analytics-date-picker'),
+        localStorageControls: document.getElementById('local-storage-controls'),
+        clearLocalDashboardBtn: document.getElementById('clear-local-dashboard-btn'),
+        kpiScansStarted: document.getElementById('kpi-scans-started'),
+        kpiItemsMatched: document.getElementById('kpi-items-matched'),
+        kpiSummariesGenerated: document.getElementById('kpi-summaries-generated'),
+        relatedModal: document.getElementById('related-modal'),
+        relatedModalSourceTitle: document.getElementById('related-modal-source-title'),
+        relatedModalContent: document.getElementById('related-modal-content'),
+        cancelRelatedBtn: document.getElementById('cancel-related-btn'),
+        filterBtn: document.getElementById('filter-btn'),
+        filterPopover: document.getElementById('filter-popover'),
+        filterCountBadge: document.getElementById('filter-count-badge'),
+        sourceFiltersContainer: document.getElementById('source-filters-container'),
+        labelFiltersContainer: document.getElementById('label-filters-container'),
+        clearFiltersBtn: document.getElementById('clear-filters-btn'),
+        matchesView: document.getElementById('matches-view'),
+        matchesTotalBadge: document.getElementById('matches-total-badge'),
+        matchesSearchInput: document.getElementById('matches-search-input'),
+        matchesHybridToggleBtn: document.getElementById('matches-hybrid-toggle-btn'),
+        matchesStandardControls: document.getElementById('matches-standard-controls'),
+        matchesFilterBtn: document.getElementById('matches-filter-btn'),
+        matchesFilterPopover: document.getElementById('matches-filter-popover'),
+        matchesFilterCountBadge: document.getElementById('matches-filter-count-badge'),
+        matchesSourceFiltersContainer: document.getElementById('matches-source-filters-container'),
+        matchesClearFiltersBtn: document.getElementById('matches-clear-filters-btn'),
+        matchesSortSelect: document.getElementById('matches-sort-select'),
+        matchesScrollViewport: document.getElementById('matches-scroll-viewport'),
+        matchesResultsContainer: document.getElementById('matches-results-container'),
+        matchesPlaceholder: document.getElementById('matches-placeholder'),
+    };
 
- // 2. Initialize shared state
- SauronApp.state = {
-  currentPatterns: [],
-  apiSources: [],
-  activeScan: { sourceName: null, nextPage: 1 },
-  currentStatus: 'idle',
-  isGlobalScanActive: false,
-  clientSideStop: false,
-  currentSort: 'newest',
-  activeFilters: { sources: new Set(), labels: new Set() },
-  availableFilters: { sources: new Set(), labels: new Set() },
-  matchesState: { query: '', sources: new Set(), sortOrder: 'desc', currentPage: 1, totalPages: 1, isLoading: false, isInitialized: false },
-  matchesScrollObserver: null,
-  allRelatedResults: [],
-  currentRelatedPage: 1,
-  relatedItemsPerPage: 5,
-  dashboardCharts: { hourly: null, labels: null },
-  currentAnalyticsDate: new Date().toISOString().split('T')[0],
-  isMongoDbEnabled: true,
- };
+    // 2. Shared Application State
+    SauronApp.state = {
+        currentPatterns: [],
+        apiSources: [],
+        activeScan: { sourceName: null, nextPage: 1 },
+        currentStatus: 'idle',
+        isGlobalScanActive: false,
+        activeScanTab: '__all__',
+        sourceCounts: {},
+        liveFeedCount: 0,
+        clientSideStop: false,
+        currentSort: 'newest',
+        activeFilters: { sources: new Set(), labels: new Set() },
+        availableFilters: { sources: new Set(), labels: new Set() },
+        matchesState: {
+            query: '',
+            hybridMode: false,
+            sources: new Set(),
+            sortOrder: 'desc',
+            currentPage: 1,
+            totalPages: 1,
+            isLoading: false,
+            isInitialized: false,
+        },
+        matchesScrollObserver: null,
+        allRelatedResults: [],
+        currentRelatedPage: 1,
+        relatedItemsPerPage: 5,
+        dashboardCharts: { hourly: null, labels: null },
+        currentAnalyticsDate: new Date().toISOString().split('T')[0],
+        isMongoDbEnabled: true,
+    };
 
- // 3. Define shared utilities and rendering functions
- SauronApp.utils.debounce = (func, delay) => {
-  let timeoutId;
-  return (...args) => {
-   clearTimeout(timeoutId);
-   timeoutId = setTimeout(() => {
-    func.apply(this, args);
-   }, delay);
-  };
- };
+    // 3. Shared Utilities
+    SauronApp.utils.debounce = (func, delay) => {
+        let timeoutId;
+        return (...args) => {
+            clearTimeout(timeoutId);
+            timeoutId = setTimeout(() => func.apply(null, args), delay);
+        };
+    };
 
- // MOVED HERE: This function is used by both ui.js and views.js
- SauronApp.createFeedCard = (item, delay = 0) => {
-  const card = document.createElement('div');
-  const isPending = item.summary_status === 'pending';
-  card.className = 'feed-card brand-dark-bg border brand-border rounded-lg p-5 shadow-lg card-enter-animation opacity-0';
-  card.style.animationDelay = `${delay}ms`;
-  if (isPending) card.classList.add('summary-pending');
-  card.dataset.itemId = item.id;
-  card.dataset.itemData = JSON.stringify(item);
-  
-  const postTimeValue = typeof item.time === 'string' ? new Date(item.time) : new Date(item.time * 1000);
-  const postTime = postTimeValue.toLocaleString('en-US', { timeZone: 'UTC' });
+    SauronApp.utils.escapeHtml = (unsafe) => {
+        if (unsafe === null || unsafe === undefined) return '';
+        return String(unsafe)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    };
 
-  const webhookUrl = localStorage.getItem('slackWebhookUrl') || '';
-  const titleLink = item.url ? `<a href="${item.url}" target="_blank" class="text-xl font-bold text-white hover:text-green-400 transition-colors mb-2 sm:mb-0 break-all">${item.title}</a>` : `<span class="text-xl font-bold text-white mb-2 sm:mb-0 break-all">${item.title}</span>`;
-  const viewSourceLink = item.url ? `<a href="${item.url}" target="_blank" class="hover:text-green-400 transition-colors"><i class="fa-solid fa-arrow-up-right-from-square mr-1"></i> View Source</a>` : `<span><i class="fa-solid fa-database mr-1"></i> ${item.source_name}</span>`;
-  const summaryHTML = isPending ? `<div class="summary-content text-gray-400 text-sm"><i class="fa-solid fa-spinner fa-spin mr-2"></i>Generating AI Summary...</div>` : `<div class="summary-content markdown-content text-gray-300 text-sm">${marked.parse(item.ai_summary || '')}</div>`;
-  
-  card.innerHTML = `
-   <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-2">
-    ${titleLink}
-    <span class="text-xs font-mono text-white bg-blue-900/70 border border-blue-700 px-2 py-1 rounded-full w-max shrink-0 shadow-md">
-     <i class="fa-solid fa-tag mr-1"></i> ${item.matched_label || 'DB'}
-    </span>
-   </div>
-   <div class="flex items-center flex-wrap gap-x-4 gap-y-2 text-xs text-gray-400 mt-2 border-b border-gray-700 pb-3 mb-3">
-    <span class="inline-flex items-center text-xs font-medium text-purple-300 bg-purple-900/50 border border-purple-700 px-2 py-0.5 rounded-full shadow">
-     <i class="fa-solid fa-satellite-dish mr-1.5"></i> ${item.source_name}
-    </span>
-    <span><i class="fa-solid fa-user mr-1"></i> ${item.by || 'N/A'}</span>
-    <span><i class="fa-solid fa-clock mr-1"></i> ${postTime} UTC</span>
-    ${viewSourceLink}
-    <button class="send-to-slack-btn text-gray-400 hover:text-white text-xs disabled:opacity-50 disabled:cursor-not-allowed" ${!webhookUrl || isPending ? 'disabled' : ''} title="${!webhookUrl ? 'Enter a Slack Webhook URL' : 'Send to Slack'}">
-     <i class="fa-brands fa-slack mr-1"></i> Send to Slack
-    </button>
-    <button class="find-related-btn text-gray-400 hover:text-white text-xs disabled:opacity-50 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="Find related items">
-     <i class="fa-solid fa-brain mr-1"></i> Find Related
-    </button>
-   </div>
-   <div class="summary-container">
-    <h3 class="text-sm font-semibold text-green-400 mb-2">AI Summary</h3>
-    ${summaryHTML}
-   </div>`;
-  return card;
- };
+    SauronApp.utils.renderMarkdownSafe = (mdText) => {
+        const rawHtml = marked.parse(String(mdText || ''));
+        return window.DOMPurify ? DOMPurify.sanitize(rawHtml) : rawHtml;
+    };
 
- // 4. Initialize all modules. This order is now safe.
- initConfig(SauronApp);
- initViews(SauronApp);
- initUI(SauronApp);
+    SauronApp.utils.safeUrl = (url) => {
+        if (!url) return '';
+        const trimmed = String(url).trim();
+        if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+        if (trimmed.startsWith('/r/')) return `https://www.reddit.com${trimmed}`;
+        return '';
+    };
+
+    SauronApp.utils.slugify = (str) => {
+        return String(str || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    };
+
+    // Non-blocking Toast Notifications
+    SauronApp.notify = (message, type = 'info') => {
+        const container = SauronApp.ui.toastContainer;
+        if (!container) return;
+
+        const styles = {
+            success: 'border-emerald-500/50 bg-gray-900/95 text-emerald-200',
+            error: 'border-red-500/50 bg-gray-900/95 text-red-200',
+            warning: 'border-amber-500/50 bg-gray-900/95 text-amber-200',
+            info: 'border-blue-500/50 bg-gray-900/95 text-gray-100',
+        };
+        const icons = {
+            success: 'fa-circle-check text-emerald-400',
+            error: 'fa-circle-exclamation text-red-400',
+            warning: 'fa-triangle-exclamation text-amber-400',
+            info: 'fa-circle-info text-blue-400',
+        };
+
+        const toast = document.createElement('div');
+        toast.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl border shadow-2xl backdrop-blur-md text-xs sm:text-sm font-medium transition-all duration-300 opacity-0 translate-y-2 ${styles[type] || styles.info}`;
+        toast.innerHTML = `
+            <i class="fa-solid ${icons[type] || icons.info} text-base shrink-0"></i>
+            <span class="flex-1 leading-snug">${SauronApp.utils.escapeHtml(message)}</span>
+        `;
+        container.appendChild(toast);
+
+        requestAnimationFrame(() => {
+            toast.classList.remove('opacity-0', 'translate-y-2');
+        });
+
+        setTimeout(() => {
+            toast.classList.add('opacity-0', 'translate-y-2');
+            setTimeout(() => toast.remove(), 300);
+        }, 3500);
+    };
+
+    // Unified Tab Switcher (Handles both API Previewer Tabs and Multi-Source Scan Tabs)
+    SauronApp.handleTabSwitch = (btn) => {
+        if (!btn) return;
+
+        // Case A: Source Modal Previewer Tabs ('interactive' vs 'raw')
+        if (btn.classList.contains('preview-tab-btn')) {
+            const targetTab = btn.dataset.tab;
+            document.querySelectorAll('.preview-tab-btn').forEach(b => b.classList.remove('active-tab'));
+            btn.classList.add('active-tab');
+
+            document.getElementById('preview-interactive-tab').classList.toggle('hidden', targetTab !== 'interactive');
+            document.getElementById('preview-raw-tab').classList.toggle('hidden', targetTab !== 'raw');
+            return;
+        }
+
+        // Case B: Live Multi-Source Scan Tabs
+        if (btn.classList.contains('scan-tab')) {
+            const selectedSource = btn.dataset.source;
+            SauronApp.state.activeScanTab = selectedSource;
+
+            SauronApp.ui.scanTabsContainer.querySelectorAll('.scan-tab').forEach(t => t.classList.remove('active-scan-tab'));
+            btn.classList.add('active-scan-tab');
+
+            if (SauronApp.applyFiltersAndSort) {
+                SauronApp.applyFiltersAndSort();
+            }
+        }
+    };
+
+    // Shared Feed/Archive Card Renderer
+    SauronApp.createFeedCard = (item, delay = 0) => {
+        const { escapeHtml, renderMarkdownSafe, safeUrl } = SauronApp.utils;
+        const card = document.createElement('article');
+        const isPending = item.summary_status === 'pending';
+
+        card.className = 'feed-card rounded-xl p-5 card-enter-animation';
+        if (delay > 0) card.style.animationDelay = `${Math.min(delay, 600)}ms`;
+        if (isPending) card.classList.add('summary-pending');
+
+        card.dataset.itemId = item.id;
+        card.dataset.sourceName = item.source_name || '';
+        card.dataset.itemData = JSON.stringify(item);
+
+        // Normalize timestamp (Unix seconds vs ISO string)
+        let postDateObj = null;
+        if (typeof item.time === 'string' && item.time) {
+            postDateObj = new Date(item.time);
+        } else if (typeof item.time === 'number' && item.time > 0) {
+            postDateObj = new Date(item.time * 1000);
+        }
+        const postTimeFormatted = postDateObj && !isNaN(postDateObj.getTime())
+            ? postDateObj.toLocaleString('en-US', {
+                month: 'short', day: 'numeric', year: 'numeric',
+                hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
+            }) + ' UTC'
+            : 'Timestamp N/A';
+
+        const cleanUrl = safeUrl(item.url);
+        const safeTitle = escapeHtml(item.title || 'Untitled Item');
+        const safeAuthor = escapeHtml(item.by || 'Unknown');
+        const safeSource = escapeHtml(item.source_name || 'API Source');
+        const safeLabel = escapeHtml(item.matched_label || 'Indexed');
+        const webhookUrl = localStorage.getItem('slackWebhookUrl') || '';
+
+        const relevancePill = typeof item.score === 'number'
+            ? `<span class="text-[11px] font-mono font-semibold text-indigo-300 bg-indigo-950/80 border border-indigo-700/60 px-2.5 py-0.5 rounded-full" title="Reciprocal Rank Fusion Score">
+                   <i class="fa-solid fa-sparkles mr-1"></i>RRF ${item.score.toFixed(3)}
+               </span>`
+            : '';
+
+        const titleHTML = cleanUrl
+            ? `<a href="${escapeHtml(cleanUrl)}" target="_blank" rel="noopener noreferrer" class="text-base sm:text-lg font-bold text-white hover:text-emerald-400 transition-colors leading-snug break-words">${safeTitle}</a>`
+            : `<span class="text-base sm:text-lg font-bold text-white leading-snug break-words">${safeTitle}</span>`;
+
+        const viewSourceHTML = cleanUrl
+            ? `<a href="${escapeHtml(cleanUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center text-gray-400 hover:text-emerald-400 transition-colors font-medium">
+                   <i class="fa-solid fa-arrow-up-right-from-square mr-1 text-[11px]"></i>Source
+               </a>`
+            : '';
+
+        const summaryHTML = isPending
+            ? `<div class="summary-content flex items-center text-amber-300/90 text-sm py-1">
+                   <i class="fa-solid fa-circle-notch fa-spin mr-2.5"></i>Synthesizing AI intelligence summary...
+               </div>`
+            : `<div class="summary-content markdown-content text-gray-200 text-sm">${renderMarkdownSafe(item.ai_summary || 'No summary available.')}</div>`;
+
+        const rawTextSection = item.text && String(item.text).trim().length > 0
+            ? `<details class="mt-3 pt-2.5 border-t border-gray-800/80 group">
+                   <summary class="text-xs font-medium text-gray-400 hover:text-gray-200 cursor-pointer select-none inline-flex items-center gap-1.5">
+                       <i class="fa-solid fa-code text-[11px] text-gray-500"></i>View Original Matched Payload
+                   </summary>
+                   <pre class="mt-2 p-3 rounded-lg bg-gray-950/90 border border-gray-800 text-xs text-gray-300 whitespace-pre-wrap break-words max-h-56 overflow-y-auto">${escapeHtml(String(item.text).slice(0, 4000))}${String(item.text).length > 4000 ? '\n\n… [Truncated in preview]' : ''}</pre>
+               </details>`
+            : '';
+
+        card.innerHTML = `
+            <div class="flex flex-col sm:flex-row justify-between sm:items-start gap-2.5">
+                <div class="flex-1 min-w-0">${titleHTML}</div>
+                <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    ${relevancePill}
+                    <span class="text-xs font-mono font-medium text-emerald-300 bg-emerald-950/70 border border-emerald-700/50 px-2.5 py-0.5 rounded-full">
+                        <i class="fa-solid fa-crosshairs mr-1 text-[10px]"></i>${safeLabel}
+                    </span>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-between flex-wrap gap-2 text-xs text-gray-400 mt-3 pb-3 mb-3 border-b border-gray-800">
+                <div class="flex items-center flex-wrap gap-x-3.5 gap-y-1.5">
+                    <span class="inline-flex items-center font-medium text-blue-300 bg-blue-950/60 border border-blue-800/50 px-2 py-0.5 rounded-md">
+                        <i class="fa-solid fa-plug mr-1.5 text-[10px]"></i>${safeSource}
+                    </span>
+                    <span title="Author"><i class="fa-regular fa-user mr-1 text-gray-500"></i>${safeAuthor}</span>
+                    <span title="Published UTC"><i class="fa-regular fa-clock mr-1 text-gray-500"></i>${postTimeFormatted}</span>
+                    ${viewSourceHTML}
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <button type="button" class="copy-summary-btn px-2 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="Copy AI summary">
+                        <i class="fa-regular fa-copy"></i>
+                    </button>
+                    <button type="button" class="send-to-slack-btn px-2.5 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${!webhookUrl || isPending ? 'disabled' : ''} title="${!webhookUrl ? 'Save a Slack Webhook URL in the header first' : 'Send alert to Slack'}">
+                        <i class="fa-brands fa-slack mr-1"></i>Slack
+                    </button>
+                    <button type="button" class="find-related-btn px-2.5 py-1 rounded-md bg-indigo-950/60 hover:bg-indigo-900/70 border border-indigo-800/50 text-indigo-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="Find semantically related items ($rankFusion)">
+                        <i class="fa-solid fa-brain mr-1"></i>Related
+                    </button>
+                </div>
+            </div>
+
+            <div class="summary-container">
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-emerald-400/90 mb-1.5 flex items-center gap-1.5">
+                    <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>AI Analyst Brief
+                </div>
+                ${summaryHTML}
+            </div>
+            ${rawTextSection}
+        `;
+        return card;
+    };
+
+    // Global Keyboard Shortcuts ('/' focuses search, 'Esc' closes any open modal/popover)
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            ['listener', 'source', 'related'].forEach(type => {
+                const modal = SauronApp.ui[`${type}Modal`];
+                if (modal && !modal.classList.contains('hidden') && SauronApp.closeModal) {
+                    SauronApp.closeModal(type);
+                }
+            });
+            if (SauronApp.ui.filterPopover) SauronApp.ui.filterPopover.classList.add('hidden');
+            if (SauronApp.ui.matchesFilterPopover) SauronApp.ui.matchesFilterPopover.classList.add('hidden');
+            if (SauronApp.ui.configPopover) SauronApp.ui.configPopover.classList.add('hidden');
+        }
+
+        if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+            if (!SauronApp.ui.scannerView.classList.contains('hidden') && !SauronApp.ui.feedControls.classList.contains('hidden')) {
+                e.preventDefault();
+                SauronApp.ui.feedSearchInput.focus();
+            } else if (!SauronApp.ui.matchesView.classList.contains('hidden')) {
+                e.preventDefault();
+                SauronApp.ui.matchesSearchInput.focus();
+            }
+        }
+    });
+
+    // 4. Initialize Modules
+    initConfig(SauronApp);
+    initViews(SauronApp);
+    initUI(SauronApp);
 }

@@ -10,6 +10,17 @@ Why does this matter so much right now? Tech is moving at warp speed. If you’r
 
 The Eye doesn’t just spot content—it makes it actionable. A Slack button sends updates to your team’s channel, cutting through the digital noise. Under the hood, threaded workers comb through incoming items, while a live server-sent feed streams discoveries straight to your browser.
 
+## Frontend CSS development
+
+The compiled Tailwind stylesheet is included in the repository, so running the app does not require Node.js. After changing Tailwind classes in templates or JavaScript, install the development dependencies and rebuild the stylesheet:
+
+```bash
+npm ci
+npm run build:css
+```
+
+Commit the updated `static/tailwind.css` with your changes. For continuous rebuilding during development, use `npm run watch:css`.
+
 -----
 
 ## The Power Behind the Eye: Why MongoDB Atlas?

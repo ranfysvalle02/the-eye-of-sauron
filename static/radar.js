@@ -27,8 +27,8 @@ function initRadarVault(app) {
     let vaultLoading = false;
     let vaultLabelFilter = '';   // active slice/dice label chip
 
-    const spinner = (color = 'emerald') =>
-        `<i class="fa-solid fa-circle-notch fa-spin fa-2x text-${color}-400"></i>`;
+    const spinner = () =>
+        `<i class="fa-solid fa-circle-notch fa-spin fa-2x text-emerald-400"></i>`;
 
     const emptyState = (icon, title, sub) => `
         <div class="max-w-sm mx-auto py-8">
@@ -112,7 +112,7 @@ function initRadarVault(app) {
         if (vaultLoading) return;
         vaultLoading = true;
         vault.results.innerHTML = '';
-        vault.placeholder.innerHTML = spinner('emerald');
+        vault.placeholder.innerHTML = spinner();
         try {
             const params = new URLSearchParams({
                 per_page: '50',

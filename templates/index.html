@@ -937,8 +937,19 @@
             }
         }
 
+        // m-stash answers an invalid/expired token with 403 (not 401), but also uses 403 for
+        // origin and permission failures, so only token-related 403s end the session.
+        function isSessionFailure(err) {
+            if (!err) return false;
+            if (err.status === 401) return true;
+            if (err.status !== 403) return false;
+            const code = String((err.body && err.body.code) || '');
+            const message = toText(err.body, '');
+            return /^token_/.test(code) || /invalid or expired token/i.test(message);
+        }
+
         function handleMStashError(err, fallbackMsg = 'm-stash request failed.') {
-            if (err && err.status === 401) {
+            if (isSessionFailure(err)) {
                 endSession('Your session expired. Please sign in again.');
                 return;
             }
@@ -1463,7 +1474,7 @@
                     .then(() => true)
                     .catch(error => {
                         console.error('Could not load your workspace:', error);
-                        if (error && error.status === 401) {
+                        if (isSessionFailure(error)) {
                             endSession('Your session expired. Please sign in again.');
                         } else if (isSignedIn()) {
                             openAuthModal('login', 'Could not load your workspace. Check your connection and refresh the page.');

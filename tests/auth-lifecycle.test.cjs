@@ -16,7 +16,7 @@ function storage(initial = {}) {
     };
 }
 
-function createPage({ token = null, workspace, local = storage(), session = storage(), postStatus = 200 } = {}) {
+function createPage({ token = null, workspace, local = storage(), session = storage(), postStatus = 200, getError = null } = {}) {
     const nodes = new Map();
     const documentEvents = {};
     const requests = [];
@@ -66,6 +66,7 @@ function createPage({ token = null, workspace, local = storage(), session = stor
         me: {
             async get(type, slug) {
                 checkType(type);
+                if (getError) throw getError;
                 const data = type === 'sauron-config' ? await workspace : undefined;
                 if (!data) throw notFound();
                 return { data: { type, slug, data } };
@@ -193,4 +194,29 @@ test('workspace sync includes the current webhook', async () => {
     await tick();
     assert.equal(await page.window.sauronSyncWorkspace(), true);
     assert.equal(page.savedWorkspaces[0].payload.data.slackWebhookUrl, 'webhook-value');
+});
+
+const mstashError = (status, body) => Object.assign(new Error(body.error), { status, body });
+
+test('an expired m-stash token (403) ends the session', async () => {
+    const page = createPage({
+        token: 'expired-session-token',
+        getError: mstashError(403, { error: 'Invalid or expired token' }),
+    });
+    await tick();
+    assert.equal(page.initializations, 0);
+    assert.equal(page.stash.token, null);
+    assert.equal(page.reloads, 1);
+    assert.match(page.session.getItem('sauron_auth_message'), /expired/i);
+});
+
+test('a non-session m-stash 403 keeps the user signed in', async () => {
+    const page = createPage({
+        token: 'valid-session-token',
+        getError: mstashError(403, { error: 'Origin https://example.test is not allowed for this application.' }),
+    });
+    await tick();
+    assert.equal(page.stash.token, 'valid-session-token');
+    assert.equal(page.reloads, 0);
+    assert.match(page.element('mstash-auth-error').textContent, /could not load your workspace/i);
 });

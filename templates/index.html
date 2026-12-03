@@ -856,9 +856,11 @@
             ],
         });
 
-        const CONFIG_TYPE = 'sauron_config';
+        // m-stash resource types must be lowercase letters/digits with '-' separators;
+        // underscores are rejected with 404 "Resource not found", even on create.
+        const CONFIG_TYPE = 'sauron-config';
         const CONFIG_SLUG = 'workspace';
-        const USAGE_TYPE = 'sauron_usage';
+        const USAGE_TYPE = 'sauron-usage';
         const USERNAME_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
 
         const nativeFetch = window.fetch.bind(window);
@@ -883,6 +885,11 @@
         const getStash = () => window.mStash || null;
         const isSignedIn = () => Boolean(getStash() && getStash().token);
         const getToken = () => { const s = getStash(); return (s && s.token) || null; };
+        // m-stash responds with { data: record }, and a record keeps its own fields in record.data.
+        const recordFields = (res) => {
+            const record = res && res.data;
+            return (record && typeof record.data === 'object' && record.data) || null;
+        };
 
         function endSession(message) {
             if (isEndingSession) return;
@@ -1022,7 +1029,7 @@
                     }
                 }
 
-                const recordData = (updated && (updated.data || updated.record?.data)) || {};
+                const recordData = recordFields(updated) || {};
                 if (typeof recordData.scans === 'number') quotaState.scans = recordData.scans;
                 if (typeof recordData.summaries === 'number') quotaState.summaries = recordData.summaries;
                 if (typeof recordData.searches === 'number') quotaState.searches = recordData.searches;
@@ -1047,7 +1054,7 @@
             if (!stash || !stash.token) return;
             try {
                 const res = await stash.me.get(USAGE_TYPE, getTodaySlug());
-                const d = (res && (res.data || res.record?.data)) || {};
+                const d = recordFields(res) || {};
                 quotaState.scans = Number(d.scans || 0);
                 quotaState.summaries = Number(d.summaries || 0);
                 quotaState.searches = Number(d.searches || 0);
@@ -1165,7 +1172,7 @@
                 let d = null;
                 try {
                     const rec = await stash.me.get(CONFIG_TYPE, CONFIG_SLUG);
-                    d = (rec && (rec.data || rec.record?.data)) || null;
+                    d = recordFields(rec);
                 } catch (err) {
                     if (!(err && err.status === 404)) throw err;
                 }
@@ -1183,7 +1190,7 @@
                     } catch (e) {
                         if (e.status !== 409) throw e;
                         const rec = await stash.me.get(CONFIG_TYPE, CONFIG_SLUG);
-                        d = rec && (rec.data || rec.record?.data);
+                        d = recordFields(rec);
                         if (!d) throw new Error('Existing workspace could not be loaded.');
                     }
                     toast('Welcome! Starter Watchers and a Hacker News AI source are ready — press Scan All to begin.', 'success');

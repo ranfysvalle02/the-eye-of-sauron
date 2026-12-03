@@ -404,7 +404,7 @@ def safe_external_get(api_url: str, headers: dict, timeout: int = 20) -> request
 # Real m-stash REST surface (see https://m-stash.com/mstash.js): a GET on the caller's
 # own records (`me.list(type)` -> GET /v1/me/resources/{type}) validates the Bearer token.
 # 2xx => valid session; 401/403 => invalid/expired token.
-MSTASH_VERIFY_PATH = f"{MSTASH_API_BASE}/v1/me/resources/sauron_auth_probe"
+MSTASH_VERIFY_PATH = f"{MSTASH_API_BASE}/v1/me/resources/sauron-auth-probe"
 
 
 def _mstash_headers(token: str) -> dict:

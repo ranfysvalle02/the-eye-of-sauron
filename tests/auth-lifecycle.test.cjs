@@ -56,17 +56,22 @@ function createPage({ token = null, workspace, local = storage(), session = stor
         getElementById: element,
         addEventListener: (name, listener) => { (documentEvents[name] ||= []).push(listener); },
     };
+    // Mirrors the live m-stash API: invalid type names 404, and records come back as { data: record }.
+    const notFound = () => Object.assign(new Error('Resource not found'), { status: 404 });
+    const checkType = type => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(type)) throw notFound(); };
     const stash = {
         token,
         async login() { this.token = 'valid-session-token'; return { user: { username: 'alice' } }; },
         logout() { this.token = null; },
         me: {
-            async get(type) {
-                if (type === 'sauron_usage') throw Object.assign(new Error('not found'), { status: 404 });
-                return { data: await workspace };
+            async get(type, slug) {
+                checkType(type);
+                const data = type === 'sauron-config' ? await workspace : undefined;
+                if (!data) throw notFound();
+                return { data: { type, slug, data } };
             },
-            async create() { creates++; },
-            async update(type, slug, payload) { savedWorkspaces.push({ type, slug, payload }); },
+            async create(type, record) { checkType(type); creates++; return { data: { type, ...record } }; },
+            async update(type, slug, payload) { checkType(type); savedWorkspaces.push({ type, slug, payload }); },
         },
     };
     const window = {

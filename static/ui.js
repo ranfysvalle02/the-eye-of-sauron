@@ -201,17 +201,73 @@ function initUI(app) {
         app.notify('Scan stopped.', 'info');
     }
 
-    // Shared Card Action Handler (Used in both Live Feed AND Matches Archive)
+    // Shared Card Action Handler (Live Feed, Matches Archive, AI Radar & Vault)
     async function handleCardActions(e) {
         const copyBtn = e.target.closest('.copy-summary-btn');
         const sendBtn = e.target.closest('.send-to-slack-btn');
         const generateBtn = e.target.closest('.generate-summary-btn');
         const relatedBtn = e.target.closest('.find-related-btn');
+        const importBtn = e.target.closest('.import-to-vault-btn');
+        const removeVaultBtn = e.target.closest('.remove-from-vault-btn');
 
         if (copyBtn) await handleCopySummary(copyBtn);
         if (sendBtn) await handleSendToSlack(sendBtn);
         if (generateBtn) await handleGenerateSummary(generateBtn);
         if (relatedBtn) await handleFindRelated(relatedBtn);
+        if (importBtn) await handleImportToVault(importBtn);
+        if (removeVaultBtn) await handleRemoveFromVault(removeVaultBtn);
+    }
+
+    async function handleImportToVault(btn) {
+        const card = btn.closest('.feed-card');
+        if (!card) return;
+        let itemData;
+        try { itemData = JSON.parse(card.dataset.itemData); } catch { return; }
+
+        const original = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin mr-1"></i>Saving';
+        try {
+            const res = await fetch('/vault/import', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...itemData, origin: itemData.origin || 'radar' }),
+            });
+            const result = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(result.error || 'Import failed.');
+            btn.innerHTML = `<i class="fa-solid fa-check mr-1 text-emerald-400"></i>${result.status === 'already_saved' ? 'Saved' : 'In Vault'}`;
+            app.notify(result.status === 'already_saved' ? 'Already in your vault.' : 'Imported to My Vault!', 'success');
+            if (app.refreshVaultStats) app.refreshVaultStats();
+        } catch (err) {
+            btn.disabled = false;
+            btn.innerHTML = original;
+            app.notify(err.message, 'error');
+        }
+    }
+
+    async function handleRemoveFromVault(btn) {
+        const card = btn.closest('.feed-card');
+        if (!card) return;
+        let itemData;
+        try { itemData = JSON.parse(card.dataset.itemData); } catch { return; }
+        if (!confirm('Remove this item from your vault?')) return;
+
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i>';
+        try {
+            const res = await fetch(`/vault/${encodeURIComponent(itemData.id)}`, { method: 'DELETE' });
+            if (!res.ok) throw new Error('Could not remove item.');
+            card.style.transition = 'opacity .25s ease, transform .25s ease';
+            card.style.opacity = '0';
+            card.style.transform = 'translateY(-6px)';
+            setTimeout(() => card.remove(), 220);
+            app.notify('Removed from vault.', 'info');
+            if (app.refreshVaultStats) app.refreshVaultStats();
+        } catch (err) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-trash-can mr-1"></i>Remove';
+            app.notify(err.message, 'error');
+        }
     }
 
     async function handleCopySummary(btn) {
@@ -522,7 +578,11 @@ function initUI(app) {
     // SSE Real-Time Event Connection
     function connectToStream() {
         if (eventSource) return;
-        eventSource = new EventSource('/stream');
+        // The /stream endpoint is user-scoped and requires the m-stash token. EventSource
+        // cannot set headers, so we pass it as a query param (the server accepts both).
+        const token = (window.mStash && window.mStash.token) || '';
+        if (!token) return; // Not signed in yet — reconnectStream() runs once the user authenticates.
+        eventSource = new EventSource(`/stream?token=${encodeURIComponent(token)}`);
         let cardAnimationDelay = 0;
 
         eventSource.onmessage = (event) => {
@@ -576,6 +636,7 @@ function initUI(app) {
                         else ui.feedPanesContainer.appendChild(card);
 
                         incrementTabCounters(data.source_name);
+                        bumpUnread(data);
                         cardAnimationDelay = Math.min(cardAnimationDelay + 60, 360);
                     }
                     break;
@@ -667,6 +728,92 @@ function initUI(app) {
         });
     }
 
+    // --- Auto-Scan Scheduler (robust, quota-aware, leader-only) ---
+    let autoScanTimer = null;
+
+    const getAutoScanMinutes = () => parseInt(localStorage.getItem('autoScanMinutes') || '0', 10) || 0;
+
+    function stopAutoScan() {
+        if (autoScanTimer) { clearInterval(autoScanTimer); autoScanTimer = null; }
+    }
+
+    function autoScanTick() {
+        // Guardrails so the "sentinel" never misbehaves or burns the user's quota:
+        if (!isLeader) return;                                   // only the active tab scans
+        if (!(window.mStash && window.mStash.token)) return;     // must be signed in
+        if (['scanning', 'manually_paused', 'scan_paused'].includes(state.currentStatus)) return; // already busy
+
+        const q = app.quota;
+        if (q && typeof q.scans === 'number' && typeof q.scansLimit === 'number' && q.scans >= q.scansLimit) {
+            app.notify('Auto-scan paused — daily scan limit reached. It will resume tomorrow (UTC).', 'warning');
+            setAutoScanMinutes(0);
+            return;
+        }
+
+        const activeSources = state.apiSources.filter(s => s.scan_enabled);
+        if (activeSources.length === 0 || state.currentPatterns.length === 0) return; // nothing to scan; stay quiet
+
+        app.notify('Auto-scan: sweeping your sources…', 'info');
+        scanAllSources();
+    }
+
+    function setAutoScanMinutes(mins) {
+        localStorage.setItem('autoScanMinutes', String(mins));
+        stopAutoScan();
+        const sel = document.getElementById('auto-scan-interval');
+        if (sel && sel.value !== String(mins)) sel.value = String(mins);
+        if (mins > 0) autoScanTimer = setInterval(autoScanTick, mins * 60 * 1000);
+    }
+
+    // --- Unread badge + optional Web Notifications for background monitoring ---
+    const baseTitle = document.title;
+    let unreadCount = 0;
+    let lastNotifTime = 0;
+
+    function updateTitleBadge() {
+        document.title = unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
+    }
+
+    function maybeRequestNotifications() {
+        if (!('Notification' in window)) return;
+        if (Notification.permission === 'default') {
+            Notification.requestPermission().then(updateNotifBell);
+        }
+    }
+
+    function updateNotifBell() {
+        const btn = document.getElementById('notif-toggle-btn');
+        if (!btn) return;
+        const supported = 'Notification' in window;
+        const granted = supported && Notification.permission === 'granted';
+        btn.classList.toggle('text-emerald-300', granted);
+        btn.classList.toggle('text-gray-300', !granted);
+        const icon = btn.querySelector('i');
+        if (icon) icon.className = granted ? 'fa-solid fa-bell' : 'fa-regular fa-bell';
+        btn.title = !supported ? 'Notifications unsupported in this browser'
+            : granted ? 'Desktop alerts ON for new matches (while this tab is in the background)'
+            : 'Enable desktop alerts for new matches';
+    }
+
+    function bumpUnread(item) {
+        if (!document.hidden) return;   // only accrue while the tab is backgrounded
+        unreadCount++;
+        updateTitleBadge();
+        if (('Notification' in window) && Notification.permission === 'granted') {
+            const now = Date.now();
+            if (now - lastNotifTime > 20000) {   // coalesce: at most one toast / 20s
+                lastNotifTime = now;
+                try {
+                    const n = new Notification('👁️ The Eye of Sauron', {
+                        body: unreadCount > 1 ? `${unreadCount} new matches detected.` : `New match: ${item.title || 'AI mention'}`,
+                        tag: 'sauron-matches',
+                    });
+                    n.onclick = () => { window.focus(); n.close(); };
+                } catch { /* notification construction can throw in some contexts */ }
+            }
+        }
+    }
+
     // Initialize UI & Event Delegation
     setupFilterAndSortControls();
     updateGlobalScanControls();
@@ -691,6 +838,38 @@ function initUI(app) {
 
     ui.clearFeedBtn.addEventListener('click', handleClearFeed);
 
+    // Auto-scan interval selector
+    const autoScanSelect = document.getElementById('auto-scan-interval');
+    if (autoScanSelect) {
+        autoScanSelect.value = String(getAutoScanMinutes());
+        autoScanSelect.addEventListener('change', () => {
+            const mins = parseInt(autoScanSelect.value, 10) || 0;
+            setAutoScanMinutes(mins);
+            if (mins > 0) {
+                app.notify(`Auto-scan enabled — sweeping every ${mins} min.`, 'success');
+                maybeRequestNotifications();
+            } else {
+                app.notify('Auto-scan disabled.', 'info');
+            }
+        });
+        if (getAutoScanMinutes() > 0) setAutoScanMinutes(getAutoScanMinutes());  // resume on reload
+    }
+
+    // Desktop-notification bell + unread reset on focus
+    const notifBtn = document.getElementById('notif-toggle-btn');
+    if (notifBtn) {
+        notifBtn.addEventListener('click', () => {
+            if (!('Notification' in window)) { app.notify('Notifications are not supported in this browser.', 'warning'); return; }
+            if (Notification.permission === 'granted') app.notify('Desktop alerts are already enabled.', 'info');
+            else if (Notification.permission === 'denied') app.notify('Notifications are blocked in your browser settings.', 'warning');
+            else maybeRequestNotifications();
+        });
+        updateNotifBell();
+    }
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) { unreadCount = 0; updateTitleBadge(); }
+    });
+
     document.addEventListener('click', (e) => {
         if (ui.filterPopover && !ui.filterBtn.contains(e.target) && !ui.filterPopover.contains(e.target)) {
             ui.filterPopover.classList.add('hidden');
@@ -701,8 +880,19 @@ function initUI(app) {
         }
     });
 
+    // Cleanly drop and re-open the SSE stream (used after sign-in / sign-out token changes)
+    function reconnectStream() {
+        if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+        }
+        connectToStream();
+    }
+
     app.applyFiltersAndSort = applyFiltersAndSort;
     app.startSingleSourceScan = (name) => startScan(name, 1);
     app.renderRelatedPage = renderRelatedItemsPage;
     app.updateAllSlackButtons = updateAllSlackButtons;
+    app.reconnectStream = reconnectStream;
+    app.handleCardActions = handleCardActions;
 }

@@ -140,6 +140,12 @@
                 </div>
             </div>
 
+            <!-- Desktop Notifications Toggle -->
+            <button id="notif-toggle-btn" type="button" title="Enable desktop alerts for new matches"
+                class="w-9 h-9 flex items-center justify-center rounded-lg bg-gray-900/90 border brand-border text-gray-300 hover:text-white hover:bg-gray-800 transition-all">
+                <i class="fa-regular fa-bell"></i>
+            </button>
+
             <!-- Global Stop Button -->
             <button id="global-stop-btn" class="hidden px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-lg bg-red-600 hover:bg-red-500 transition-all shadow-lg shadow-red-900/30 text-white flex items-center">
                 <i class="fa-solid fa-stop mr-1.5"></i>Stop Scan
@@ -165,6 +171,13 @@
             </button>
             <button class="view-tab-btn" data-view="matches-view">
                 <i class="fa-solid fa-database mr-2"></i>Matches Archive
+            </button>
+            <button class="view-tab-btn" data-view="radar-view">
+                <i class="fa-solid fa-satellite-dish mr-2"></i>AI Radar
+                <span class="ml-2 px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">Shared</span>
+            </button>
+            <button class="view-tab-btn" data-view="vault-view">
+                <i class="fa-solid fa-box-archive mr-2"></i>My Vault
             </button>
         </div>
         <div class="hidden lg:flex items-center text-[11px] text-gray-500 gap-3 py-2">
@@ -214,6 +227,19 @@
                             class="w-full py-2 px-3 text-sm font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-all shadow-lg shadow-emerald-950/50 flex items-center justify-center">
                             <i class="fa-solid fa-play mr-2"></i>Scan All Enabled Sources
                         </button>
+                        <div class="mt-2 flex items-center justify-between gap-2 px-1">
+                            <label for="auto-scan-interval" class="text-[11px] font-medium text-gray-400 flex items-center gap-1.5">
+                                <i class="fa-solid fa-robot text-emerald-400/80"></i>Auto-scan (the Eye never blinks)
+                            </label>
+                            <select id="auto-scan-interval" title="Automatically re-scan enabled sources on a schedule. Respects your daily scan limit and only runs in the active tab."
+                                class="py-1 px-2 text-[11px] font-medium rounded-md bg-gray-800 border brand-border text-gray-200 focus:outline-none focus:border-emerald-500 cursor-pointer">
+                                <option value="0">Off</option>
+                                <option value="5">5 min</option>
+                                <option value="15">15 min</option>
+                                <option value="30">30 min</option>
+                                <option value="60">60 min</option>
+                            </select>
+                        </div>
                     </div>
                     <div id="sources-list" class="space-y-2 flex-1 overflow-y-auto pr-1"></div>
                 </section>
@@ -418,6 +444,12 @@
                             <option value="desc">Newest First</option>
                             <option value="asc">Oldest First</option>
                         </select>
+
+                        <div class="flex items-center rounded-lg bg-gray-800 border brand-border overflow-hidden" title="Export the current archive view">
+                            <span class="px-2 text-[11px] text-gray-400"><i class="fa-solid fa-download"></i></span>
+                            <button id="matches-export-csv-btn" type="button" class="px-2.5 py-2 text-xs font-semibold text-gray-200 hover:bg-gray-700 transition-all">CSV</button>
+                            <button id="matches-export-json-btn" type="button" class="px-2.5 py-2 text-xs font-semibold text-gray-200 hover:bg-gray-700 border-l brand-border transition-all">JSON</button>
+                        </div>
                     </div>
                 </div>
 
@@ -425,6 +457,79 @@
                 <div id="matches-scroll-viewport" class="flex-1 overflow-y-auto pr-1 space-y-4">
                     <div id="matches-placeholder" class="text-center text-gray-500 py-16"></div>
                     <div id="matches-results-container" class="space-y-4 pb-8"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW 4: AI RADAR (SHARED, TTL-PRUNED, HYBRID SEARCH) -->
+        <div id="radar-view" class="hidden flex-1 flex-col overflow-hidden view-content">
+            <div class="flex flex-col h-full px-4 sm:px-6 lg:px-8 pt-5 pb-6">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 shrink-0">
+                    <div>
+                        <h2 class="text-2xl font-bold text-white flex items-center gap-2.5">
+                            <i class="fa-solid fa-satellite-dish text-indigo-400"></i>AI Radar
+                            <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">Shared Space</span>
+                        </h2>
+                        <p class="text-sm text-gray-400">A continuously refreshed pulse of AI chatter auto-mined from Hacker News comments. Items self-expire (MongoDB TTL) to stay current. Search it with Atlas hybrid Vector + Full-Text Rank Fusion.</p>
+                    </div>
+                    <span id="radar-total-badge" class="text-xs font-mono text-gray-400 bg-gray-800/80 border brand-border px-3 py-1 rounded-full self-start sm:self-auto"></span>
+                </div>
+
+                <div class="glass-toolbar z-10 py-3 mb-4 border-y brand-border flex items-center gap-2.5 flex-wrap shrink-0">
+                    <div class="relative flex-grow min-w-[220px]">
+                        <i class="fa-solid fa-brain absolute left-3.5 top-1/2 -translate-y-1/2 text-indigo-400 text-xs"></i>
+                        <input type="search" id="radar-search-input" placeholder="Hybrid-search the shared radar (e.g. 'agent frameworks', 'rag evaluation')…"
+                            class="w-full py-2 pl-9 pr-3 text-sm rounded-lg bg-gray-900/90 border brand-border text-gray-100 placeholder-gray-500 focus:outline-none focus:border-indigo-500 transition-colors">
+                    </div>
+                    <button id="radar-refresh-btn" type="button" class="px-3 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-gray-800 hover:bg-gray-700 border brand-border text-gray-200 transition-all flex items-center gap-2">
+                        <i class="fa-solid fa-rotate text-indigo-400"></i><span>Latest</span>
+                    </button>
+                </div>
+
+                <div id="radar-scroll-viewport" class="flex-1 overflow-y-auto pr-1 space-y-4">
+                    <div id="radar-placeholder" class="text-center text-gray-500 py-16"></div>
+                    <div id="radar-results-container" class="space-y-4 pb-8"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW 5: MY VAULT (PER-USER SAVED ITEMS + SLICE/DICE) -->
+        <div id="vault-view" class="hidden flex-1 flex-col overflow-hidden view-content">
+            <div class="flex flex-col h-full px-4 sm:px-6 lg:px-8 pt-5 pb-6">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 shrink-0">
+                    <div>
+                        <h2 class="text-2xl font-bold text-white flex items-center gap-2.5">
+                            <i class="fa-solid fa-box-archive text-emerald-400"></i>My Vault
+                        </h2>
+                        <p class="text-sm text-gray-400">Your private, saved intelligence. Import standout items from the AI Radar or your Matches, then slice &amp; dice by topic, source, and keyword.</p>
+                    </div>
+                    <span id="vault-total-badge" class="text-xs font-mono text-gray-400 bg-gray-800/80 border brand-border px-3 py-1 rounded-full self-start sm:self-auto"></span>
+                </div>
+
+                <!-- Slice/dice topic chips -->
+                <div id="vault-stats" class="flex flex-wrap gap-2 mb-3 shrink-0"></div>
+
+                <div class="glass-toolbar z-10 py-3 mb-4 border-y brand-border flex items-center gap-2.5 flex-wrap shrink-0">
+                    <div class="relative flex-grow min-w-[220px]">
+                        <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500 text-xs"></i>
+                        <input type="search" id="vault-search-input" placeholder="Search your vault by title, summary, or author…"
+                            class="w-full py-2 pl-9 pr-3 text-sm rounded-lg bg-gray-900/90 border brand-border text-gray-100 placeholder-gray-500 focus:outline-none focus:border-emerald-500 transition-colors">
+                    </div>
+                    <select id="vault-sort-select" class="py-2 px-3 text-xs sm:text-sm font-medium rounded-lg bg-gray-800 border brand-border text-gray-200 focus:outline-none focus:border-emerald-500 cursor-pointer">
+                        <option value="saved_at">Recently Saved</option>
+                        <option value="time">Newest Published</option>
+                        <option value="title">Title A–Z</option>
+                    </select>
+                    <div class="flex items-center rounded-lg bg-gray-800 border brand-border overflow-hidden" title="Export your vault">
+                        <span class="px-2 text-[11px] text-gray-400"><i class="fa-solid fa-download"></i></span>
+                        <button id="vault-export-csv-btn" type="button" class="px-2.5 py-2 text-xs font-semibold text-gray-200 hover:bg-gray-700 transition-all">CSV</button>
+                        <button id="vault-export-json-btn" type="button" class="px-2.5 py-2 text-xs font-semibold text-gray-200 hover:bg-gray-700 border-l brand-border transition-all">JSON</button>
+                    </div>
+                </div>
+
+                <div id="vault-scroll-viewport" class="flex-1 overflow-y-auto pr-1 space-y-4">
+                    <div id="vault-placeholder" class="text-center text-gray-500 py-16"></div>
+                    <div id="vault-results-container" class="space-y-4 pb-8"></div>
                 </div>
             </div>
         </div>
@@ -713,6 +818,28 @@
             DAILY_HYBRID_SEARCHES: 60,
         });
 
+        // Seeded for brand-new accounts so the first run delivers instant value ("time-to-wow").
+        const STARTER_WORKSPACE = Object.freeze({
+            patterns: [
+                { label: 'MongoDB', pattern: '(?i)\\bmongodb\\b' },
+                { label: 'Vector Search / RAG', pattern: '(?i)\\b(vector (search|database)|rag|embeddings?)\\b' },
+                { label: 'AI Agents', pattern: '(?i)\\b(ai agents?|agentic|autonomous agents?)\\b' },
+            ],
+            sources: [
+                {
+                    name: "Hacker News 'AI' Stories",
+                    apiUrl: 'https://hn.algolia.com/api/v1/search_by_date?query=AI&tags=story&page={PAGE}',
+                    httpMethod: 'GET',
+                    paginationStyle: 'page_number',
+                    paginationZeroIndexed: true,
+                    dataRoot: 'hits',
+                    fieldsToCheck: ['title', 'story_text'],
+                    fieldMappings: { id: 'objectID', title: 'title', url: 'url', text: 'story_text', by: 'author', time: 'created_at' },
+                    scan_enabled: true,
+                },
+            ],
+        });
+
         const CONFIG_TYPE = 'sauron_config';
         const CONFIG_SLUG = 'workspace';
         const USAGE_TYPE = 'sauron_usage';
@@ -734,6 +861,17 @@
         const getTodaySlug = () => `day-${new Date().toISOString().split('T')[0]}`;
         const getStash = () => window.mStash || null;
         const isSignedIn = () => Boolean(getStash() && getStash().token);
+        const getToken = () => { const s = getStash(); return (s && s.token) || null; };
+
+        // Attach the signed-in user's m-stash Bearer token so the Flask backend can verify
+        // the session server-side (require_mstash_auth) before any AI / DB / network work.
+        const withAuth = (init = {}) => {
+            const token = getToken();
+            if (!token) return init;
+            const headers = new Headers(init.headers || {});
+            headers.set('Authorization', `Bearer ${token}`);
+            return { ...init, headers };
+        };
 
         function toast(msg, level = 'info') {
             if (window.SauronApp && typeof window.SauronApp.notify === 'function') {
@@ -796,6 +934,14 @@
             setMeter('sources', sourceCount, USER_LIMITS.MAX_SOURCES);
             setMeter('scans', quotaState.scans, USER_LIMITS.DAILY_SCANS);
             setMeter('searches', quotaState.searches, USER_LIMITS.DAILY_HYBRID_SEARCHES);
+
+            // Publish live quota so the auto-scan scheduler can stay within the user's daily limit.
+            if (window.SauronApp) {
+                window.SauronApp.quota = {
+                    scans: quotaState.scans, scansLimit: USER_LIMITS.DAILY_SCANS,
+                    searches: quotaState.searches, searchesLimit: USER_LIMITS.DAILY_HYBRID_SEARCHES,
+                };
+            }
         }
 
         // Ensure today's usage record exists, then atomically increment via mStash.me.increment()
@@ -895,77 +1041,103 @@
             }
         }
 
+        // Apply a workspace record to the backend + live UI (used for both hydrate & first-run seed).
+        async function applyWorkspace(d) {
+            if (!d) return;
+            const tasks = [];
+
+            if (Array.isArray(d.patterns)) {
+                quotaState.watchers = d.patterns.length;
+                localStorage.setItem('localPatterns', JSON.stringify(d.patterns));
+                tasks.push(nativeFetch('/patterns', withAuth({
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(d.patterns),
+                })));
+                if (window.SauronApp?.state) window.SauronApp.state.currentPatterns = d.patterns;
+            }
+
+            if (Array.isArray(d.sources)) {
+                quotaState.sources = d.sources.length;
+                localStorage.setItem('localApiSources', JSON.stringify(d.sources));
+                tasks.push(nativeFetch('/api-sources', withAuth({
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(d.sources),
+                })));
+                if (window.SauronApp?.state) {
+                    window.SauronApp.state.apiSources = d.sources;
+                    if (window.SauronApp.renderSources) window.SauronApp.renderSources();
+                    if (window.SauronApp.refreshMatchesSourceFilters) window.SauronApp.refreshMatchesSourceFilters();
+                }
+            }
+
+            if (d.slackWebhookUrl && !localStorage.getItem('slackWebhookUrl')) {
+                localStorage.setItem('slackWebhookUrl', d.slackWebhookUrl);
+                const webhookInput = document.getElementById('slack-webhook-url');
+                if (webhookInput) webhookInput.value = d.slackWebhookUrl;
+                if (window.SauronApp?.updateAllSlackButtons) window.SauronApp.updateAllSlackButtons();
+            }
+
+            // Refresh sidebar Watchers list if already initialized
+            const listenersList = document.getElementById('listeners-list');
+            const watchersBadge = document.getElementById('watchers-count-badge');
+            if (listenersList && Array.isArray(d.patterns) && window.SauronApp?.utils?.escapeHtml) {
+                const esc = window.SauronApp.utils.escapeHtml;
+                if (watchersBadge) watchersBadge.textContent = d.patterns.length;
+                listenersList.innerHTML = d.patterns.length === 0
+                    ? '<div class="p-4 rounded-xl border border-dashed border-gray-700 text-center text-xs text-gray-500">No Watchers configured.</div>'
+                    : d.patterns.map(p => `
+                        <div class="group flex items-center justify-between p-2.5 rounded-xl bg-gray-800/50 hover:bg-gray-800 border border-gray-800 hover:border-gray-700 transition-all">
+                            <div class="flex-1 min-w-0 pr-2">
+                                <p class="font-semibold text-xs text-gray-100 truncate">${esc(p.label)}</p>
+                                <p class="text-[11px] text-emerald-400/90 font-mono truncate mt-0.5">${esc(p.pattern)}</p>
+                            </div>
+                            <div class="flex items-center space-x-1.5">
+                                <button type="button" title="Edit Watcher" class="edit-btn p-1.5 rounded-md text-gray-400 hover:text-blue-400" data-type="listener" data-label="${esc(p.label)}"><i class="fa-solid fa-pen text-xs pointer-events-none"></i></button>
+                                <button type="button" title="Delete Watcher" class="remove-btn p-1.5 rounded-md text-gray-400 hover:text-red-400" data-type="listener" data-label="${esc(p.label)}"><i class="fa-solid fa-trash-can text-xs pointer-events-none"></i></button>
+                            </div>
+                        </div>`).join('');
+            }
+
+            await Promise.all(tasks);
+        }
+
         async function hydrateWorkspaceFromMStash() {
             const stash = getStash();
             if (!stash || !stash.token) return;
             isHydratingWorkspace = true;
             try {
-                const rec = await stash.me.get(CONFIG_TYPE, CONFIG_SLUG);
-                const d = (rec && (rec.data || rec.record?.data)) || null;
-                if (!d) return;
-
-                if (Array.isArray(d.patterns)) {
-                    quotaState.watchers = d.patterns.length;
-                    localStorage.setItem('localPatterns', JSON.stringify(d.patterns));
-                    await nativeFetch('/patterns', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(d.patterns),
-                    });
-                    if (window.SauronApp?.state) {
-                        window.SauronApp.state.currentPatterns = d.patterns;
-                    }
+                let d = null;
+                try {
+                    const rec = await stash.me.get(CONFIG_TYPE, CONFIG_SLUG);
+                    d = (rec && (rec.data || rec.record?.data)) || null;
+                } catch (err) {
+                    if (!(err && err.status === 404)) throw err;
                 }
 
-                if (Array.isArray(d.sources)) {
-                    quotaState.sources = d.sources.length;
-                    localStorage.setItem('localApiSources', JSON.stringify(d.sources));
-                    await nativeFetch('/api-sources', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(d.sources),
-                    });
-                    if (window.SauronApp?.state) {
-                        window.SauronApp.state.apiSources = d.sources;
-                        if (window.SauronApp.renderSources) window.SauronApp.renderSources();
-                        if (window.SauronApp.refreshMatchesSourceFilters) window.SauronApp.refreshMatchesSourceFilters();
-                    }
+                const isEmpty = !d || (
+                    (!Array.isArray(d.patterns) || d.patterns.length === 0) &&
+                    (!Array.isArray(d.sources) || d.sources.length === 0)
+                );
+
+                if (isEmpty) {
+                    // First run: seed a starter workspace so new users get instant value.
+                    d = { patterns: STARTER_WORKSPACE.patterns.slice(), sources: STARTER_WORKSPACE.sources.slice() };
+                    try {
+                        await stash.me.create(CONFIG_TYPE, {
+                            slug: CONFIG_SLUG,
+                            title: 'Eye of Sauron Workspace',
+                            visibility: 'private',
+                            data: { patterns: d.patterns, sources: d.sources, slackWebhookUrl: '' },
+                        });
+                    } catch (e) { /* record may already exist; applyWorkspace still seeds backend + UI */ }
+                    toast('Welcome! Starter Watchers and a Hacker News AI source are ready — press Scan All to begin.', 'success');
                 }
 
-                if (d.slackWebhookUrl && !localStorage.getItem('slackWebhookUrl')) {
-                    localStorage.setItem('slackWebhookUrl', d.slackWebhookUrl);
-                    const webhookInput = document.getElementById('slack-webhook-url');
-                    if (webhookInput) webhookInput.value = d.slackWebhookUrl;
-                    if (window.SauronApp?.updateAllSlackButtons) window.SauronApp.updateAllSlackButtons();
-                }
-
-                // Refresh sidebar Watchers list if already initialized
-                const listenersList = document.getElementById('listeners-list');
-                const watchersBadge = document.getElementById('watchers-count-badge');
-                if (listenersList && Array.isArray(d.patterns) && window.SauronApp?.utils?.escapeHtml) {
-                    const esc = window.SauronApp.utils.escapeHtml;
-                    if (watchersBadge) watchersBadge.textContent = d.patterns.length;
-                    listenersList.innerHTML = d.patterns.length === 0
-                        ? '<div class="p-4 rounded-xl border border-dashed border-gray-700 text-center text-xs text-gray-500">No Watchers configured.</div>'
-                        : d.patterns.map(p => `
-                            <div class="group flex items-center justify-between p-2.5 rounded-xl bg-gray-800/50 hover:bg-gray-800 border border-gray-800 hover:border-gray-700 transition-all">
-                                <div class="flex-1 min-w-0 pr-2">
-                                    <p class="font-semibold text-xs text-gray-100 truncate">${esc(p.label)}</p>
-                                    <p class="text-[11px] text-emerald-400/90 font-mono truncate mt-0.5">${esc(p.pattern)}</p>
-                                </div>
-                                <div class="flex items-center space-x-1.5">
-                                    <button type="button" title="Edit Watcher" class="edit-btn p-1.5 rounded-md text-gray-400 hover:text-blue-400" data-type="listener" data-label="${esc(p.label)}"><i class="fa-solid fa-pen text-xs pointer-events-none"></i></button>
-                                    <button type="button" title="Delete Watcher" class="remove-btn p-1.5 rounded-md text-gray-400 hover:text-red-400" data-type="listener" data-label="${esc(p.label)}"><i class="fa-solid fa-trash-can text-xs pointer-events-none"></i></button>
-                                </div>
-                            </div>`).join('');
-                }
+                await applyWorkspace(d);
             } catch (err) {
-                if (err && err.status === 404) {
-                    // First login: seed user's private workspace from current config
-                    await saveWorkspaceToMStash();
-                } else {
-                    handleMStashError(err);
-                }
+                handleMStashError(err);
             } finally {
                 isHydratingWorkspace = false;
                 renderQuotaUI();
@@ -978,6 +1150,13 @@
             const method = (init.method || 'GET').toUpperCase();
 
             const isSameOriginApi = url.startsWith('/');
+
+            // Forward the Bearer token on EVERY same-origin API request (GET + POST):
+            // /scan-*, /generate-summary, /hybrid-search, /patterns, /api-sources, /matches, etc.
+            if (isSameOriginApi) {
+                init = withAuth(init);
+            }
+
             if (!isSameOriginApi || method !== 'POST') {
                 return nativeFetch(input, init);
             }
@@ -1208,6 +1387,10 @@
             if (stash && typeof stash.subscribe === 'function') {
                 stash.subscribe(async (token) => {
                     renderQuotaUI();
+                    // (Re)open the user-scoped SSE stream with the fresh token, or tear it down on logout.
+                    if (window.SauronApp && typeof window.SauronApp.reconnectStream === 'function') {
+                        window.SauronApp.reconnectStream();
+                    }
                     if (token) {
                         await Promise.all([loadTodayUsage(), hydrateWorkspaceFromMStash()]);
                     } else {
@@ -1237,6 +1420,7 @@
     <script src="{{ url_for('static', filename='config.js') }}"></script>
     <script src="{{ url_for('static', filename='views.js') }}"></script>
     <script src="{{ url_for('static', filename='ui.js') }}"></script>
+    <script src="{{ url_for('static', filename='radar.js') }}"></script>
     <script src="{{ url_for('static', filename='leader.js') }}"></script>
 </body>
 </html>

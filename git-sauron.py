@@ -9,7 +9,8 @@ import threading
 import concurrent.futures
 from datetime import datetime
 from dotenv import load_dotenv
-from openai import AzureOpenAI
+from google import genai
+from google.genai import types
 from flask import Flask, Response, request, jsonify, render_template_string
 import requests
 
@@ -40,19 +41,16 @@ HEADERS = {
     "Accept": "application/vnd.github.v3+json"
 }
 
-# --- Azure OpenAI Client Configuration ---
+# --- Google Gemini Client Configuration ---
 try:
-    client = AzureOpenAI(
-        api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-01"),
-        azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
-        api_key=os.getenv("AZURE_OPENAI_API_KEY"),
-    )
-    DEPLOYMENT = os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini")
-    if not all([os.getenv("AZURE_OPENAI_ENDPOINT"), os.getenv("AZURE_OPENAI_API_KEY"), DEPLOYMENT]):
-        raise ValueError("One or more required Azure environment variables are missing.")
-    logging.info(f"Azure OpenAI client configured successfully for deployment: {DEPLOYMENT}")
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    DEPLOYMENT = os.getenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY environment variable is required.")
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    logging.info(f"Google Gemini client configured successfully for model: {DEPLOYMENT}")
 except Exception as e:
-    logging.error(f"Error initializing Azure OpenAI client: {e}")
+    logging.error(f"Error initializing Google Gemini client: {e}")
     client = None
 
 # --- Prompt Templates ---
@@ -71,26 +69,31 @@ Your summary will be displayed in a web UI, so it must be professional and easy 
 # --- Core Application Logic ---
 def get_llm_summary(client, prompt_text, model_deployment):
     if not client:
-        return "[Error: OpenAI client not configured]"
+        return "[Error: Gemini client not configured]"
     
     if is_paused_due_to_rate_limit.is_set():
         logging.warning("LLM request blocked because the system is paused due to a prior rate limit error.")
         return "[Status: Paused due to rate limit. Request not sent.]"
 
     try:
-        response = client.chat.completions.create(
+        response = client.models.generate_content(
             model=model_deployment,
-            messages=[
-                {"role": "system", "content": CONTENT_SUMMARY_SYSTEM_PROMPT},
-                {"role": "user", "content": prompt_text}
-            ],
+            contents=prompt_text,
+            config=types.GenerateContentConfig(
+                system_instruction=CONTENT_SUMMARY_SYSTEM_PROMPT,
+                temperature=0.3,
+                max_output_tokens=800,
+            ),
         )
-        summary = response.choices[0].message.content
-        return summary.strip()
+        try:
+            summary = (response.text or "").strip()
+        except Exception:
+            summary = ""
+        return summary if summary else "[Error: Gemini returned no usable text]"
 
     except Exception as e:
         error_str = str(e).lower()
-        if "rate limit" in error_str:
+        if any(flag in error_str for flag in ("rate limit", "resource_exhausted", "resource exhausted", "quota", "429", "too many requests")):
             logging.warning(f"RATE LIMIT EXCEEDED. Pausing all LLM requests. Error: {e}")
             is_paused_due_to_rate_limit.set()
             

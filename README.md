@@ -148,7 +148,7 @@ At the heart of our conceptual search is the vector embedding—a dense numerica
 Think of the embedding model as the "Conceptual Analyst" from our search explanation. By integrating VoyageAI, we are essentially giving that analyst a significant upgrade.
 
 * **Unmatched Semantic Depth:** VoyageAI's models are trained to excel at understanding complex relationships in text, resulting in embeddings that capture subtle semantic links other models might miss. This means "Find Related" can connect a bug report about "slow query performance" to a news article discussing "database indexing strategies" even if they share no keywords.
-* **A Pluggable Brain for Your Application:** The AI landscape evolves at an astonishing pace. Today's top model might be superseded tomorrow. Our architecture treats the embedding provider as a "pluggable brain." Thanks to a simple configuration switch, we can swap between Azure's embedding models and VoyageAI's in seconds. This flexibility is a massive strategic advantage, allowing us to upgrade our application's "intelligence" without re-architecting the core data layer.
+* **A Pluggable Brain for Your Application:** The AI landscape evolves at an astonishing pace. Today's top model might be superseded tomorrow. Our architecture treats the embedding provider as a "pluggable brain." Thanks to a simple configuration switch, we can swap between Google Gemini's embedding models and VoyageAI's in seconds. This flexibility is a massive strategic advantage, allowing us to upgrade our application's "intelligence" without re-architecting the core data layer.
 
 ### MongoDB Atlas: The Unified Retrieval Engine
 

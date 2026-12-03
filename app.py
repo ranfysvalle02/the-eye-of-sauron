@@ -10,14 +10,17 @@ import threading
 import concurrent.futures
 import time
 import hashlib
+import base64
+import html
 import socket
 import ipaddress
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
 from functools import wraps, reduce
 import operator
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
-from openai import AzureOpenAI
+from google import genai
+from google.genai import types
 from flask import Flask, Response, request, jsonify, render_template, g
 import requests
 from requests.adapters import HTTPAdapter
@@ -47,12 +50,22 @@ log_collection = None
 daily_stats_collection = None
 config_collection = None
 content_collection = None
+radar_collection = None
+vault_collection = None
 
 DB_NAME_LOGS = "sauron_logs"
 DB_NAME_CONTENT = "sauron_content"
+DB_NAME_SHARED = "sauron_shared"
 CONTENT_COLL_NAME = "feed_items"
 TEXT_INDEX_NAME = "feed_items_text_index"
 VECTOR_INDEX_NAME = "feed_items_vector_index"
+
+# Shared "AI Radar" (global, TTL-pruned) + per-user Vault collections.
+RADAR_COLL_NAME = "radar_items"
+RADAR_TEXT_INDEX_NAME = "radar_items_text_index"
+RADAR_VECTOR_INDEX_NAME = "radar_items_vector_index"
+VAULT_COLL_NAME = "vault_items"
+USER_MAX_VAULT_ITEMS = int(os.getenv("USER_MAX_VAULT_ITEMS", 200))
 
 if MDB_URI:
     try:
@@ -88,6 +101,10 @@ if MDB_URI:
 
         content_db = mongo_client[DB_NAME_CONTENT]
         content_collection = content_db[CONTENT_COLL_NAME]
+        vault_collection = content_db[VAULT_COLL_NAME]
+
+        shared_db = mongo_client[DB_NAME_SHARED]
+        radar_collection = shared_db[RADAR_COLL_NAME]
 
         logging.info("✅ Successfully connected to MongoDB Atlas for all features.")
     except (ConnectionFailure, ConfigurationError) as e:
@@ -97,6 +114,8 @@ if MDB_URI:
         daily_stats_collection = None
         config_collection = None
         content_collection = None
+        radar_collection = None
+        vault_collection = None
 else:
     logging.info("ℹ️ MDB_URI not set. Analytics and Hybrid Search will be disabled.")
 
@@ -261,42 +280,38 @@ if GITHUB_PAT:
 else:
     logging.warning("⚠️ GitHub PAT not found. Using unauthenticated requests, which may lead to rate limiting.")
 
-# --- AI & Embedding Client Configuration ---
-azure_client = None
-CHAT_DEPLOYMENT = None
+# --- AI & Embedding Client Configuration (Google Gemini) ---
+gemini_client = None
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+GEMINI_CHAT_MODEL = os.getenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
 try:
-    AZURE_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")
-    AZURE_KEY = os.getenv("AZURE_OPENAI_API_KEY")
-    CHAT_DEPLOYMENT = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-4o-mini")
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY environment variable is required for AI summary & embedding features.")
 
-    if not all([AZURE_ENDPOINT, AZURE_KEY]):
-        raise ValueError("Azure OpenAI env vars (ENDPOINT, API_KEY) are required for AI summary features.")
-
-    azure_client = AzureOpenAI(
-        api_version="2024-02-01",
-        azure_endpoint=AZURE_ENDPOINT,
-        api_key=AZURE_KEY,
-    )
-    logging.info(f"✅ Azure OpenAI client configured for Chat Summaries: '{CHAT_DEPLOYMENT}'.")
+    gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+    logging.info(f"✅ Google Gemini client configured for Chat Summaries: '{GEMINI_CHAT_MODEL}'.")
 except Exception as e:
-    logging.error(f"❌ Error initializing Azure OpenAI client for chat: {e}. Summary features will be disabled.")
-    azure_client = None
+    logging.error(f"❌ Error initializing Google Gemini client for chat: {e}. Summary features will be disabled.")
+    gemini_client = None
 
-EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "azure").lower()
+EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "voyageai").lower()
 EMBEDDING_DIMENSIONS = None
 voyage_client = None
 VOYAGE_EMBEDDING_MODEL = None
-EMBEDDING_DEPLOYMENT = None
+GEMINI_EMBEDDING_MODEL = None
+
+# Maps our internal input_type hints to Gemini embedding task types for best retrieval quality.
+GEMINI_EMBED_TASK_TYPES = {"document": "RETRIEVAL_DOCUMENT", "query": "RETRIEVAL_QUERY"}
 
 logging.info(f"ℹ️ Using '{EMBEDDING_PROVIDER}' as the embedding provider.")
 
-if EMBEDDING_PROVIDER == "azure":
-    if azure_client:
-        EMBEDDING_DEPLOYMENT = os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT", "text-embedding-3-small")
-        EMBEDDING_DIMENSIONS = int(os.getenv("AZURE_EMBEDDING_DIMENSIONS", 1536))
-        logging.info(f"-> Azure Embeddings: '{EMBEDDING_DEPLOYMENT}' ({EMBEDDING_DIMENSIONS} dimensions).")
+if EMBEDDING_PROVIDER == "gemini":
+    if gemini_client:
+        GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+        EMBEDDING_DIMENSIONS = int(os.getenv("GEMINI_EMBEDDING_DIMENSIONS", 1536))
+        logging.info(f"-> Gemini Embeddings: '{GEMINI_EMBEDDING_MODEL}' ({EMBEDDING_DIMENSIONS} dimensions).")
     else:
-        logging.error("❌ EMBEDDING_PROVIDER is 'azure' but Azure client failed to initialize. Embeddings disabled.")
+        logging.error("❌ EMBEDDING_PROVIDER is 'gemini' but the Gemini client failed to initialize. Embeddings disabled.")
 
 elif EMBEDDING_PROVIDER == "voyageai":
     try:
@@ -314,7 +329,7 @@ elif EMBEDDING_PROVIDER == "voyageai":
         EMBEDDING_DIMENSIONS = None
 
 else:
-    logging.error(f"❌ Invalid EMBEDDING_PROVIDER: '{EMBEDDING_PROVIDER}'. Must be 'azure' or 'voyageai'. Embeddings disabled.")
+    logging.error(f"❌ Invalid EMBEDDING_PROVIDER: '{EMBEDDING_PROVIDER}'. Must be 'gemini' or 'voyageai'. Embeddings disabled.")
 
 if EMBEDDING_DIMENSIONS is None:
     logging.warning("⚠️ Vector embedding generation is DISABLED due to configuration errors.")
@@ -386,13 +401,40 @@ def safe_external_get(api_url: str, headers: dict, timeout: int = 20) -> request
 
 
 # --- Server-Side m-stash Token Verification & Atomic Quota Enforcement ---
+# Real m-stash REST surface (see https://m-stash.com/mstash.js): a GET on the caller's
+# own records (`me.list(type)` -> GET /v1/me/resources/{type}) validates the Bearer token.
+# 2xx => valid session; 401/403 => invalid/expired token.
+MSTASH_VERIFY_PATH = f"{MSTASH_API_BASE}/v1/me/resources/sauron_auth_probe"
+
+
 def _mstash_headers(token: str) -> dict:
     return {
         "X-M-Stash-App": MSTASH_PUBLISHABLE_KEY,
         "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
         "Accept": "application/json",
     }
+
+
+def _derive_user_key(token: str) -> str:
+    """Stable, privacy-preserving per-user scope key.
+
+    Prefers a JWT subject/namespace claim so a user's server-side scope survives re-login;
+    falls back to a hash of the (already server-validated) token for opaque tokens.
+    """
+    anchor = None
+    parts = token.split(".")
+    if len(parts) == 3:  # Looks like a JWT: decode the (untrusted-but-already-verified) claims.
+        try:
+            seg = parts[1] + "=" * (-len(parts[1]) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(seg.encode("utf-8")))
+            for key in ("namespace", "sub", "uid", "userId", "user_id"):
+                if claims.get(key):
+                    anchor = str(claims[key])
+                    break
+        except Exception:
+            anchor = None
+    anchor = anchor or token
+    return f"u_{hashlib.sha256(anchor.encode('utf-8')).hexdigest()[:24]}"
 
 
 def extract_bearer_token() -> str | None:
@@ -420,50 +462,29 @@ def verify_mstash_token(token: str) -> str | None:
 
     try:
         resp = http_session.get(
-            f"{MSTASH_API_BASE}/api/v1/me/sauron_auth_probe",
+            MSTASH_VERIFY_PATH,
             params={"limit": 1},
             headers=_mstash_headers(token),
             timeout=8,
         )
-        if resp.status_code == 401:
-            with auth_cache_lock:
-                TOKEN_VERIFY_CACHE.pop(token_hash, None)
-            return None
-
-        # If /api/v1/me/... differs in path prefix on m-stash, fall back to checking /me/...
-        if resp.status_code == 404:
-            alt_resp = http_session.get(
-                f"{MSTASH_API_BASE}/me/sauron_auth_probe",
-                params={"limit": 1},
-                headers=_mstash_headers(token),
-                timeout=8,
-            )
-            if alt_resp.status_code == 401:
-                with auth_cache_lock:
-                    TOKEN_VERIFY_CACHE.pop(token_hash, None)
-                return None
-            if not (200 <= alt_resp.status_code < 300):
-                return None
-            payload = alt_resp.json() if alt_resp.content else {}
-        elif 200 <= resp.status_code < 300:
-            payload = resp.json() if resp.content else {}
-        else:
-            return None
-
-        raw_ns = (
-            payload.get("namespace")
-            or payload.get("userId")
-            or (payload.get("user") or {}).get("id")
-            or token_hash
-        )
-        user_key = f"u_{hashlib.sha256(str(raw_ns).encode('utf-8')).hexdigest()[:24]}"
-
-        with auth_cache_lock:
-            TOKEN_VERIFY_CACHE[token_hash] = (user_key, now + 300)
-        return user_key
     except requests.RequestException as e:
-        logging.error(f"m-stash token verification error: {e}")
+        logging.error(f"m-stash token verification network error: {e}")
+        return None  # Fail closed: if we cannot verify, we deny.
+
+    # m-stash returns 403 ("Invalid or expired token") or 401 for bad sessions.
+    if resp.status_code in (401, 403):
+        with auth_cache_lock:
+            TOKEN_VERIFY_CACHE.pop(token_hash, None)
         return None
+
+    if not (200 <= resp.status_code < 300):
+        logging.warning(f"Unexpected m-stash verification status {resp.status_code}; denying request.")
+        return None
+
+    user_key = _derive_user_key(token)
+    with auth_cache_lock:
+        TOKEN_VERIFY_CACHE[token_hash] = (user_key, now + 300)
+    return user_key
 
 
 _mem_quota_lock = threading.Lock()
@@ -566,13 +587,24 @@ def get_embedding(text: str, input_type: str = "document") -> list[float]:
     if not text:
         return []
 
-    if EMBEDDING_PROVIDER == "azure":
-        if not azure_client:
+    if EMBEDDING_PROVIDER == "gemini":
+        if not gemini_client:
             return []
         try:
-            return azure_client.embeddings.create(input=[text], model=EMBEDDING_DEPLOYMENT).data[0].embedding
+            task_type = GEMINI_EMBED_TASK_TYPES.get(input_type, "RETRIEVAL_DOCUMENT")
+            result = gemini_client.models.embed_content(
+                model=GEMINI_EMBEDDING_MODEL,
+                contents=text,
+                config=types.EmbedContentConfig(
+                    task_type=task_type,
+                    output_dimensionality=EMBEDDING_DIMENSIONS,
+                ),
+            )
+            if not result.embeddings:
+                return []
+            return list(result.embeddings[0].values)
         except Exception as e:
-            logging.error(f"Failed to generate Azure embedding: {e}")
+            logging.error(f"Failed to generate Gemini embedding: {e}")
             return []
 
     elif EMBEDDING_PROVIDER == "voyageai":
@@ -605,6 +637,61 @@ def wait_for_index(coll, index_name: str, timeout: int = 300):
     raise TimeoutError(f"Index '{index_name}' did not become ready in {timeout}s.")
 
 
+def _ensure_hybrid_indexes(coll, db_name, coll_name, text_index_name, vector_index_name):
+    """Idempotently create the Atlas Search (text) + Vector indexes for a collection."""
+    db = mongo_client[db_name]
+    if coll_name not in db.list_collection_names():
+        db.create_collection(coll_name)
+        logging.info(f"✅ Collection '{coll_name}' did not exist and was created.")
+
+    existing_indexes = {idx['name']: idx for idx in coll.list_search_indexes()}
+
+    if text_index_name not in existing_indexes:
+        logging.info(f"🛠️ Creating text index: '{text_index_name}'...")
+        coll.create_search_index(model={"name": text_index_name, "definition": {"mappings": {"dynamic": True}}})
+        wait_for_index(coll, text_index_name)
+    else:
+        logging.info(f"ℹ️ Text index '{text_index_name}' already exists.")
+
+    recreate_vector_index = False
+    if vector_index_name in existing_indexes:
+        index_def = existing_indexes[vector_index_name].get('latestDefinition')
+        if index_def:
+            try:
+                existing_dims = index_def['mappings']['fields']['content_embedding']['dimensions']
+                if existing_dims != EMBEDDING_DIMENSIONS:
+                    logging.warning(
+                        f"⚠️ Vector index '{vector_index_name}' dimension mismatch! "
+                        f"Index has {existing_dims}, config requires {EMBEDDING_DIMENSIONS}. Recreating."
+                    )
+                    coll.drop_search_index(vector_index_name)
+                    recreate_vector_index = True
+                else:
+                    logging.info(f"ℹ️ Vector index '{vector_index_name}' already exists and dimensions match.")
+            except KeyError as e:
+                logging.warning(f"Could not parse vector index '{vector_index_name}'. Recreating. Missing key {e}")
+                coll.drop_search_index(vector_index_name)
+                recreate_vector_index = True
+        else:
+            logging.warning(f"Existing vector index '{vector_index_name}' definition pending. Recreating to be safe.")
+            coll.drop_search_index(vector_index_name)
+            recreate_vector_index = True
+    else:
+        recreate_vector_index = True
+
+    if recreate_vector_index:
+        logging.info(f"🛠️ Creating vector index '{vector_index_name}' with {EMBEDDING_DIMENSIONS} dimensions...")
+        coll.create_search_index(model={
+            "name": vector_index_name,
+            "definition": {"mappings": {"fields": {"content_embedding": {
+                "type": "knnVector",
+                "dimensions": EMBEDDING_DIMENSIONS,
+                "similarity": "cosine"
+            }}}}
+        })
+        wait_for_index(coll, vector_index_name)
+
+
 def create_hybrid_search_indexes():
     if content_collection is None:
         logging.warning("DB not available, skipping index creation.")
@@ -614,65 +701,19 @@ def create_hybrid_search_indexes():
         return
 
     try:
-        db = mongo_client[DB_NAME_CONTENT]
-        if CONTENT_COLL_NAME not in db.list_collection_names():
-            db.create_collection(CONTENT_COLL_NAME)
-            logging.info(f"✅ Collection '{CONTENT_COLL_NAME}' did not exist and was created.")
-
-        existing_indexes_details = list(content_collection.list_search_indexes())
-        existing_indexes = {idx['name']: idx for idx in existing_indexes_details}
-
-        if TEXT_INDEX_NAME not in existing_indexes:
-            logging.info(f"🛠️ Creating text index: '{TEXT_INDEX_NAME}'...")
-            text_index_model = {"name": TEXT_INDEX_NAME, "definition": {"mappings": {"dynamic": True}}}
-            content_collection.create_search_index(model=text_index_model)
-            wait_for_index(content_collection, TEXT_INDEX_NAME)
-        else:
-            logging.info(f"ℹ️ Text index '{TEXT_INDEX_NAME}' already exists.")
-
-        recreate_vector_index = False
-        if VECTOR_INDEX_NAME in existing_indexes:
-            index_details = existing_indexes[VECTOR_INDEX_NAME]
-            index_def = index_details.get('latestDefinition')
-
-            if index_def:
-                try:
-                    existing_dims = index_def['mappings']['fields']['content_embedding']['dimensions']
-                    if existing_dims != EMBEDDING_DIMENSIONS:
-                        logging.warning(
-                            f"⚠️ Vector index '{VECTOR_INDEX_NAME}' dimension mismatch! "
-                            f"Index has {existing_dims}, but config requires {EMBEDDING_DIMENSIONS}. Recreating index."
-                        )
-                        content_collection.drop_search_index(VECTOR_INDEX_NAME)
-                        recreate_vector_index = True
-                    else:
-                        logging.info(f"ℹ️ Vector index '{VECTOR_INDEX_NAME}' already exists and dimensions match.")
-                except KeyError as e:
-                    logging.warning(f"Could not parse existing vector index '{VECTOR_INDEX_NAME}'. Recreating. Missing key {e}")
-                    content_collection.drop_search_index(VECTOR_INDEX_NAME)
-                    recreate_vector_index = True
-            else:
-                logging.warning(f"Existing vector index '{VECTOR_INDEX_NAME}' definition pending. Recreating to be safe.")
-                content_collection.drop_search_index(VECTOR_INDEX_NAME)
-                recreate_vector_index = True
-        else:
-            recreate_vector_index = True
-
-        if recreate_vector_index:
-            logging.info(f"🛠️ Creating vector index '{VECTOR_INDEX_NAME}' with {EMBEDDING_DIMENSIONS} dimensions...")
-            vector_index_model = {
-                "name": VECTOR_INDEX_NAME,
-                "definition": {"mappings": {"fields": {"content_embedding": {
-                    "type": "knnVector",
-                    "dimensions": EMBEDDING_DIMENSIONS,
-                    "similarity": "cosine"
-                }}}}
-            }
-            content_collection.create_search_index(model=vector_index_model)
-            wait_for_index(content_collection, VECTOR_INDEX_NAME)
-
+        _ensure_hybrid_indexes(content_collection, DB_NAME_CONTENT, CONTENT_COLL_NAME, TEXT_INDEX_NAME, VECTOR_INDEX_NAME)
     except (OperationFailure, TimeoutError, Exception) as e:
-        logging.error(f"❌ Failed to create or verify search indexes: {e}")
+        logging.error(f"❌ Failed to create or verify feed search indexes: {e}")
+
+    # Shared "AI Radar" collection: hybrid search indexes + a TTL index to self-prune.
+    if radar_collection is not None:
+        try:
+            _ensure_hybrid_indexes(radar_collection, DB_NAME_SHARED, RADAR_COLL_NAME, RADAR_TEXT_INDEX_NAME, RADAR_VECTOR_INDEX_NAME)
+            radar_collection.create_index("expireAt", expireAfterSeconds=0, name="radar_ttl")
+            radar_collection.create_index([("time", DESCENDING)])
+            logging.info("✅ Shared AI Radar indexes (hybrid + TTL) verified.")
+        except (OperationFailure, TimeoutError, Exception) as e:
+            logging.error(f"❌ Failed to create or verify AI Radar indexes: {e}")
 
 
 # --- Core Application Logic ---
@@ -737,8 +778,8 @@ def build_request_headers(api_url: str) -> dict:
 
 
 def get_llm_summary(prompt_text: str, workspace: UserWorkspace | None = None, user_key: str | None = None):
-    if not azure_client:
-        return "[Error: OpenAI client not configured]"
+    if not gemini_client:
+        return "[Error: Gemini client not configured]"
     if workspace and workspace.is_manually_paused.is_set():
         logging.warning("LLM request cancelled due to manual pause.")
         return "[Status: Paused. Request cancelled.]"
@@ -746,21 +787,29 @@ def get_llm_summary(prompt_text: str, workspace: UserWorkspace | None = None, us
         logging.warning("LLM request blocked due to rate limit pause.")
         return "[Status: Paused due to rate limit. Request not sent.]"
     try:
-        response = azure_client.chat.completions.create(
-            model=CHAT_DEPLOYMENT,
-            messages=[
-                {"role": "system", "content": CONTENT_SUMMARY_SYSTEM_PROMPT},
-                {"role": "user", "content": prompt_text}
-            ],
+        response = gemini_client.models.generate_content(
+            model=GEMINI_CHAT_MODEL,
+            contents=prompt_text,
+            config=types.GenerateContentConfig(
+                system_instruction=CONTENT_SUMMARY_SYSTEM_PROMPT,
+                temperature=0.3,
+                max_output_tokens=800,
+            ),
         )
-        return response.choices[0].message.content.strip()
+        try:
+            summary = (response.text or "").strip()
+        except Exception:
+            summary = ""
+        if not summary:
+            return "[Error: Gemini returned no usable text (it may have been blocked by safety filters)]"
+        return summary
     except Exception as e:
         error_str = str(e).lower()
-        if "rate limit" in error_str:
+        if any(flag in error_str for flag in ("rate limit", "resource_exhausted", "resource exhausted", "quota", "429", "too many requests")):
             logging.warning(f"RATE LIMIT EXCEEDED. Pausing all LLM requests. Error: {e}")
             is_paused_due_to_rate_limit.set()
             reason = "Rate limit exceeded. Please wait a moment before resuming."
-            match = re.search(r'try again in ([\d\.]+) seconds', error_str)
+            match = re.search(r'(?:try again in|retry.{0,12}?)([\d\.]+)\s*s', error_str)
             if match:
                 reason = f"Rate limit exceeded. The API suggests waiting {match.group(1)} seconds. Please wait and then click 'Resume'."
             update_queue.put({"type": "status", "status": "rate_limit_paused", "reason": reason}, user_key=user_key)
@@ -1018,10 +1067,150 @@ def perform_api_scan(source_config, workspace: UserWorkspace, user_key: str, sta
         log_event_and_update_stats("scan_error", {"sourceName": source_name, "error": str(e)}, user_key=user_key)
 
 
+# --- Shared "AI Radar": a global, TTL-pruned feed of AI chatter from Hacker News comments ---
+ENABLE_SHARED_RADAR = os.getenv("ENABLE_SHARED_RADAR", "true").lower() == "true"
+RADAR_SCAN_INTERVAL = int(os.getenv("RADAR_SCAN_INTERVAL_SECONDS", 1200))   # 20 minutes
+RADAR_TTL_DAYS = int(os.getenv("RADAR_TTL_DAYS", 7))
+RADAR_MAX_NEW_PER_CYCLE = int(os.getenv("RADAR_MAX_NEW_PER_CYCLE", 8))
+RADAR_QUERIES = [q.strip() for q in os.getenv(
+    "RADAR_QUERIES", "artificial intelligence,LLM,vector database,RAG,AI agents"
+).split(",") if q.strip()]
+
+# Server-side "watchers" that tag incoming HN comments with an AI topic label.
+RADAR_WATCHERS = [
+    (re.compile(r"(?i)\b(rag|retrieval[- ]augmented)\b"), "RAG"),
+    (re.compile(r"(?i)\b(vector (search|database|db)|embeddings?)\b"), "Vector Search"),
+    (re.compile(r"(?i)\b(agent(ic|s)?|multi[- ]agent)\b"), "AI Agents"),
+    (re.compile(r"(?i)\b(llms?|large language models?|gpt|claude|gemini|llama)\b"), "LLMs"),
+    (re.compile(r"(?i)\b(mongodb|atlas|voyageai|voyage ai)\b"), "MongoDB / Voyage"),
+    (re.compile(r"(?i)\b(fine[- ]tun\w*|training|dataset|inference)\b"), "Model Ops"),
+]
+_radar_scanner_started = threading.Event()
+
+
+def _clean_comment_html(raw: str) -> str:
+    if not raw:
+        return ""
+    no_tags = re.sub(r"<[^>]+>", " ", raw)
+    return re.sub(r"\s+", " ", html.unescape(no_tags)).strip()
+
+
+def _label_for_radar_text(text: str) -> str | None:
+    for pattern, label in RADAR_WATCHERS:
+        if pattern.search(text):
+            return label
+    return None
+
+
+def scan_shared_radar_once() -> int:
+    """One bounded pass: pull recent HN comments about AI topics, summarize+embed, upsert into the shared radar."""
+    if radar_collection is None or gemini_client is None or EMBEDDING_DIMENSIONS is None:
+        return 0
+
+    new_count = 0
+    ttl_expiry = datetime.now(timezone.utc) + timedelta(days=RADAR_TTL_DAYS)
+
+    for query in RADAR_QUERIES:
+        if new_count >= RADAR_MAX_NEW_PER_CYCLE:
+            break
+        url = f"https://hn.algolia.com/api/v1/search_by_date?query={quote(query)}&tags=comment&page=0&hitsPerPage=40"
+        try:
+            resp = safe_external_get(url, headers={}, timeout=20)
+            resp.raise_for_status()
+            hits = resp.json().get("hits", [])
+        except Exception as e:
+            logging.warning(f"RADAR: fetch failed for '{query}': {e}")
+            continue
+
+        for hit in hits:
+            if new_count >= RADAR_MAX_NEW_PER_CYCLE:
+                break
+            object_id = hit.get("objectID")
+            if not object_id:
+                continue
+            doc_id = f"radar-hn-{object_id}"
+            try:
+                if radar_collection.find_one({"_id": doc_id}, {"_id": 1}):
+                    continue
+            except Exception:
+                return new_count
+
+            text = _clean_comment_html(hit.get("comment_text") or "")
+            title = hit.get("story_title") or "Hacker News discussion"
+            if len(text) < 60:
+                continue
+            label = _label_for_radar_text(f"{title} {text}")
+            if not label:
+                continue
+
+            prompt_text = (f"## Matched AI Topic\n`{label}`\n\n"
+                           f"## Hacker News comment to analyze (re: {title})\n\n{text[:MAX_LLM_CONTENT_CHARS]}")
+            ai_summary = get_llm_summary(prompt_text)
+            if ai_summary.startswith(("[Error:", "[Status:")):
+                continue
+
+            embedding = get_embedding(f"Title: {title}\nSummary: {ai_summary}", input_type="document")
+
+            try:
+                created_at = datetime.fromtimestamp(int(hit.get("created_at_i", time.time())), tz=timezone.utc)
+            except (TypeError, ValueError, OSError):
+                created_at = datetime.now(timezone.utc)
+
+            doc = {
+                "title": title,
+                "url": f"https://news.ycombinator.com/item?id={object_id}",
+                "by": hit.get("author"),
+                "time": created_at,
+                "source_name": "Hacker News (AI Radar)",
+                "matched_label": label,
+                "ai_summary": ai_summary,
+                "text": text,
+                "created_at": datetime.now(timezone.utc),
+                "expireAt": ttl_expiry,
+            }
+            if embedding:
+                doc["content_embedding"] = embedding
+            try:
+                radar_collection.update_one({"_id": doc_id}, {"$set": doc}, upsert=True)
+                new_count += 1
+            except Exception as e:
+                logging.error(f"RADAR: failed to store {doc_id}: {e}")
+
+    if new_count:
+        logging.info(f"📡 AI Radar: ingested {new_count} new shared item(s).")
+    return new_count
+
+
+def _radar_scanner_loop():
+    time.sleep(12)  # let the web server & indexes settle first
+    while True:
+        try:
+            scan_shared_radar_once()
+        except Exception as e:
+            logging.error(f"RADAR loop error: {e}")
+        time.sleep(max(RADAR_SCAN_INTERVAL, 120))
+
+
+def start_radar_scanner():
+    if not ENABLE_SHARED_RADAR or radar_collection is None:
+        return
+    if _radar_scanner_started.is_set():
+        return
+    _radar_scanner_started.set()
+    threading.Thread(target=_radar_scanner_loop, name="SauronRadarScanner", daemon=True).start()
+    logging.info("📡 Shared AI Radar background scanner started.")
+
+
 # --- Flask Routes ---
 @app.route('/')
 def index():
     return render_template('index.html')
+
+
+@app.route('/healthz')
+def healthz():
+    """Lightweight liveness probe (no template render, no DB round-trip)."""
+    return jsonify({"status": "ok", "radar": ENABLE_SHARED_RADAR and radar_collection is not None}), 200
 
 
 @app.route('/stream')
@@ -1231,6 +1420,57 @@ def generate_summary():
     return jsonify({"ai_summary": summary})
 
 
+def _serialize_item(doc: dict) -> dict:
+    """Prepare a stored Mongo document for JSON: id, ISO timestamps, drop internal fields."""
+    doc = dict(doc)
+    # Vault docs carry a composite _id but expose the original item id for round-tripping.
+    if doc.get("item_id"):
+        doc["id"] = doc["item_id"]
+        doc.pop("_id", None)
+    elif "_id" in doc:
+        doc["id"] = str(doc.pop("_id"))
+    for internal in ("content_embedding", "owner_key", "owner_keys", "expireAt", "item_id"):
+        doc.pop(internal, None)
+    for key in ("time", "created_at", "saved_at"):
+        val = doc.get(key)
+        if isinstance(val, datetime):
+            if val.tzinfo is None:
+                val = val.replace(tzinfo=timezone.utc)
+            doc[key] = val.isoformat()
+    return doc
+
+
+def _hybrid_search_pipeline(query_embedding, query, text_index, vector_index, limit=10):
+    """MongoDB Atlas $rankFusion: fuse Vector Search (70%) with BM25 full-text (30%)."""
+    return [
+        {"$rankFusion": {
+            "input": {"pipelines": {
+                "vectorPipeline": [
+                    {"$vectorSearch": {
+                        "index": vector_index, "path": "content_embedding",
+                        "queryVector": query_embedding, "numCandidates": 150, "limit": 20,
+                    }}
+                ],
+                "fullTextPipeline": [
+                    {"$search": {"index": text_index, "text": {"query": query, "path": ["title", "ai_summary"]}}},
+                    {"$limit": 20},
+                ],
+            }},
+            "combination": {"weights": {"vectorPipeline": 0.7, "fullTextPipeline": 0.3}},
+            "scoreDetails": True,
+        }},
+        {"$project": {
+            "_id": 0, "id": "$_id", "title": 1, "url": 1, "ai_summary": 1,
+            "source_name": 1, "matched_label": 1, "by": 1,
+            "text": {"$substrCP": [{"$ifNull": ["$text", ""]}, 0, 4000]},
+            "time": {"$dateToString": {"date": "$time", "format": "%Y-%m-%dT%H:%M:%S.%LZ", "onNull": ""}},
+            "scoreDetails": {"$meta": "scoreDetails"},
+        }},
+        {"$addFields": {"score": "$scoreDetails.value"}},
+        {"$limit": limit},
+    ]
+
+
 @app.route('/hybrid-search', methods=['POST'])
 @require_mstash_auth
 def hybrid_search():
@@ -1252,63 +1492,7 @@ def hybrid_search():
         if not query_embedding:
             return jsonify({"error": "Failed to generate query embedding."}), 500
 
-        pipeline = [
-            {
-                "$rankFusion": {
-                    "input": {
-                        "pipelines": {
-                            "vectorPipeline": [
-                                {
-                                    "$vectorSearch": {
-                                        "index": VECTOR_INDEX_NAME,
-                                        "path": "content_embedding",
-                                        "queryVector": query_embedding,
-                                        "numCandidates": 150,
-                                        "limit": 20
-                                    }
-                                }
-                            ],
-                            "fullTextPipeline": [
-                                {
-                                    "$search": {
-                                        "index": TEXT_INDEX_NAME,
-                                        "text": {
-                                            "query": query,
-                                            "path": ["title", "ai_summary"]
-                                        }
-                                    }
-                                },
-                                {"$limit": 20}
-                            ]
-                        }
-                    },
-                    "combination": {
-                        "weights": {
-                            "vectorPipeline": 0.7,
-                            "fullTextPipeline": 0.3
-                        }
-                    },
-                    "scoreDetails": True
-                }
-            },
-            {
-                "$project": {
-                    "_id": 0,
-                    "id": "$_id",
-                    "title": 1,
-                    "url": 1,
-                    "ai_summary": 1,
-                    "source_name": 1,
-                    "scoreDetails": {"$meta": "scoreDetails"}
-                }
-            },
-            {
-                "$addFields": {
-                    "score": "$scoreDetails.value"
-                }
-            },
-            {"$limit": 10}
-        ]
+        pipeline = _hybrid_search_pipeline(query_embedding, query, TEXT_INDEX_NAME, VECTOR_INDEX_NAME)
         results = list(content_collection.aggregate(pipeline))
         return jsonify(results)
 
@@ -1318,6 +1502,215 @@ def hybrid_search():
     except Exception as e:
         logging.error(f"An unexpected error occurred in hybrid search: {e}")
         return jsonify({"error": "An unexpected server error occurred."}), 500
+
+
+# --- Shared AI Radar + per-user Vault APIs ---
+@app.route('/radar', methods=['GET'])
+@require_mstash_auth
+def radar_feed():
+    if radar_collection is None:
+        return jsonify({"error": "Shared AI Radar is not configured (MongoDB required)."}), 503
+    try:
+        page = max(request.args.get('page', 1, type=int), 1)
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 50)
+
+        query_filter = {}
+        label = request.args.get('label', type=str)
+        if label:
+            query_filter['matched_label'] = label
+        search_query = request.args.get('query', type=str)
+        if search_query:
+            rx = re.compile(re.escape(search_query[:200]), re.IGNORECASE)
+            query_filter['$or'] = [
+                {'title': {'$regex': rx}}, {'ai_summary': {'$regex': rx}}, {'text': {'$regex': rx}},
+            ]
+
+        total = radar_collection.count_documents(query_filter)
+        cursor = (radar_collection.find(query_filter, {'content_embedding': 0})
+                  .sort('time', DESCENDING).skip((page - 1) * per_page).limit(per_page))
+        data = [_serialize_item(d) for d in cursor]
+        return jsonify({
+            "pagination": {"page": page, "per_page": per_page, "total_items": total,
+                           "total_pages": (total + per_page - 1) // per_page},
+            "data": data,
+        })
+    except Exception as e:
+        logging.error(f"radar_feed error: {e}")
+        return jsonify({"error": "Failed to load the AI Radar feed."}), 500
+
+
+@app.route('/radar/search', methods=['POST'])
+@require_mstash_auth
+def radar_search():
+    user_key: str = g.user_key
+    if radar_collection is None:
+        return jsonify({"error": "Shared AI Radar is not configured."}), 503
+
+    data = request.get_json(silent=True) or {}
+    query = str(data.get('query') or '').strip()[:1000]
+    if not query:
+        return jsonify({"error": "Missing 'query' in request body"}), 400
+
+    allowed, _ = enforce_server_daily_quota(user_key, "searches", USER_DAILY_SEARCHES)
+    if not allowed:
+        return jsonify({"error": f"Daily limit of {USER_DAILY_SEARCHES} Hybrid AI searches reached."}), 429
+
+    try:
+        query_embedding = get_embedding(query, input_type="query")
+        if not query_embedding:
+            return jsonify({"error": "Failed to generate query embedding."}), 500
+        pipeline = _hybrid_search_pipeline(query_embedding, query, RADAR_TEXT_INDEX_NAME, RADAR_VECTOR_INDEX_NAME)
+        return jsonify(list(radar_collection.aggregate(pipeline)))
+    except OperationFailure as e:
+        logging.error(f"Radar hybrid search failed: {e.details}")
+        return jsonify({"error": f"Search error: {e.details}"}), 500
+    except Exception as e:
+        logging.error(f"Radar hybrid search error: {e}")
+        return jsonify({"error": "An unexpected server error occurred."}), 500
+
+
+@app.route('/vault/import', methods=['POST'])
+@require_mstash_auth
+def vault_import():
+    user_key: str = g.user_key
+    if vault_collection is None:
+        return jsonify({"error": "Vault requires MongoDB to be configured."}), 503
+
+    item = request.get_json(silent=True) or {}
+    item_id = str(item.get('id') or '').strip()
+    if not item_id or not item.get('title'):
+        return jsonify({"error": "Missing item id or title to import."}), 400
+
+    doc_id = f"{user_key}:{item_id}"
+    try:
+        if vault_collection.find_one({"_id": doc_id}, {"_id": 1}):
+            return jsonify({"status": "already_saved"})
+        if vault_collection.count_documents({"owner_key": user_key}) >= USER_MAX_VAULT_ITEMS:
+            return jsonify({"error": f"Vault is full ({USER_MAX_VAULT_ITEMS} items). Remove some to import more."}), 429
+    except Exception as e:
+        logging.error(f"vault_import precheck error: {e}")
+
+    raw_time = item.get('time')
+    stored_time = datetime.now(timezone.utc)
+    try:
+        if isinstance(raw_time, (int, float)) and raw_time > 0:
+            stored_time = datetime.fromtimestamp(int(raw_time), tz=timezone.utc)
+        elif isinstance(raw_time, str) and raw_time:
+            stored_time = datetime.fromisoformat(raw_time.replace('Z', '+00:00'))
+            if stored_time.tzinfo is None:
+                stored_time = stored_time.replace(tzinfo=timezone.utc)
+    except Exception:
+        stored_time = datetime.now(timezone.utc)
+
+    title = str(item.get('title') or '')[:500]
+    summary = str(item.get('ai_summary') or '')
+    doc = {
+        "owner_key": user_key,
+        "item_id": item_id,
+        "title": title,
+        "url": item.get('url'),
+        "by": item.get('by'),
+        "time": stored_time,
+        "source_name": str(item.get('source_name') or 'Imported')[:120],
+        "matched_label": str(item.get('matched_label') or 'Saved')[:80],
+        "ai_summary": summary,
+        "text": str(item.get('text') or '')[:8000],
+        "origin": str(item.get('origin') or 'import')[:40],
+        "saved_at": datetime.now(timezone.utc),
+    }
+    embedding = get_embedding(f"Title: {title}\nSummary: {summary}", input_type="document") if summary else []
+    if embedding:
+        doc["content_embedding"] = embedding
+    try:
+        vault_collection.update_one({"_id": doc_id}, {"$set": doc}, upsert=True)
+        log_event_and_update_stats("vault_import", {"itemId": item_id, "source": doc["source_name"]}, user_key=user_key)
+        return jsonify({"status": "saved"})
+    except Exception as e:
+        logging.error(f"vault_import store error: {e}")
+        return jsonify({"error": "Failed to save item to vault."}), 500
+
+
+@app.route('/vault', methods=['GET'])
+@require_mstash_auth
+def vault_list():
+    user_key: str = g.user_key
+    if vault_collection is None:
+        return jsonify({"error": "Vault requires MongoDB to be configured."}), 503
+    try:
+        page = max(request.args.get('page', 1, type=int), 1)
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 100)
+
+        allowed_sort = {'saved_at', 'time', 'title', 'source_name', 'matched_label'}
+        sort_by = request.args.get('sort_by', 'saved_at', type=str)
+        if sort_by not in allowed_sort:
+            sort_by = 'saved_at'
+        sort_dir = DESCENDING if request.args.get('sort_order', 'desc', type=str).lower() == 'desc' else ASCENDING
+
+        query_filter = {"owner_key": user_key}
+        for field in ('source_name', 'matched_label'):
+            vals = request.args.getlist(field)
+            if vals:
+                query_filter[field] = {"$in": vals}
+        search_query = request.args.get('query', type=str)
+        if search_query:
+            rx = re.compile(re.escape(search_query[:200]), re.IGNORECASE)
+            query_filter['$or'] = [
+                {'title': {'$regex': rx}}, {'ai_summary': {'$regex': rx}}, {'text': {'$regex': rx}},
+            ]
+
+        total = vault_collection.count_documents(query_filter)
+        cursor = (vault_collection.find(query_filter, {'content_embedding': 0})
+                  .sort(sort_by, sort_dir).skip((page - 1) * per_page).limit(per_page))
+        data = [_serialize_item(d) for d in cursor]
+        return jsonify({
+            "pagination": {"page": page, "per_page": per_page, "total_items": total,
+                           "total_pages": (total + per_page - 1) // per_page},
+            "data": data,
+        })
+    except Exception as e:
+        logging.error(f"vault_list error: {e}")
+        return jsonify({"error": "Failed to load your vault."}), 500
+
+
+@app.route('/vault/stats', methods=['GET'])
+@require_mstash_auth
+def vault_stats():
+    user_key: str = g.user_key
+    if vault_collection is None:
+        return jsonify({"total": 0, "limit": USER_MAX_VAULT_ITEMS, "by_label": {}, "by_source": {}})
+    try:
+        def group_counts(field):
+            out = {}
+            for row in vault_collection.aggregate([
+                {"$match": {"owner_key": user_key}},
+                {"$group": {"_id": f"${field}", "c": {"$sum": 1}}},
+                {"$sort": {"c": -1}},
+            ]):
+                out[row["_id"] or "Unknown"] = row["c"]
+            return out
+
+        total = vault_collection.count_documents({"owner_key": user_key})
+        return jsonify({
+            "total": total, "limit": USER_MAX_VAULT_ITEMS,
+            "by_label": group_counts("matched_label"), "by_source": group_counts("source_name"),
+        })
+    except Exception as e:
+        logging.error(f"vault_stats error: {e}")
+        return jsonify({"total": 0, "limit": USER_MAX_VAULT_ITEMS, "by_label": {}, "by_source": {}})
+
+
+@app.route('/vault/<path:item_id>', methods=['DELETE'])
+@require_mstash_auth
+def vault_remove(item_id):
+    user_key: str = g.user_key
+    if vault_collection is None:
+        return jsonify({"error": "Vault requires MongoDB to be configured."}), 503
+    try:
+        res = vault_collection.delete_one({"_id": f"{user_key}:{item_id}", "owner_key": user_key})
+        return jsonify({"status": "removed" if res.deleted_count else "not_found"})
+    except Exception as e:
+        logging.error(f"vault_remove error: {e}")
+        return jsonify({"error": "Failed to remove item from vault."}), 500
 
 
 @app.route('/pause-scan', methods=['POST'])
@@ -1551,9 +1944,14 @@ def _initialize_seeds_and_indexes():
             if content_collection is not None:
                 content_collection.create_index([("time", DESCENDING)])
                 content_collection.create_index([("source_name", ASCENDING), ("time", DESCENDING)])
+            if vault_collection is not None:
+                vault_collection.create_index([("owner_key", ASCENDING), ("saved_at", DESCENDING)])
+                vault_collection.create_index([("owner_key", ASCENDING), ("source_name", ASCENDING)])
+                vault_collection.create_index([("owner_key", ASCENDING), ("matched_label", ASCENDING)])
         except Exception as e:
-            logging.warning(f"Could not create standard sorting indexes on '{CONTENT_COLL_NAME}': {e}")
+            logging.warning(f"Could not create standard sorting indexes: {e}")
         threading.Thread(target=create_hybrid_search_indexes, daemon=True).start()
+        start_radar_scanner()
 
 
 # Run initialization at module import so Gunicorn workers get seeds & background index checks too

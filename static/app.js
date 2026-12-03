@@ -7,6 +7,10 @@ const SauronApp = {
     utils: {},
 };
 
+// Expose globally so the inline m-stash bootstrap (toasts, quota meters, stream reconnect)
+// and the Radar/Vault module can integrate with the app.
+window.SauronApp = SauronApp;
+
 function initializeApp() {
     console.log(`Tab ${myTabId}: Initializing application...`);
 
@@ -184,6 +188,44 @@ function initializeApp() {
         return String(str || '').replace(/[^a-zA-Z0-9_-]/g, '_');
     };
 
+    // --- Export helpers (CSV/JSON client-side download + paginated fetch-all) ---
+    SauronApp.utils.downloadFile = (filename, text, mime) => {
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    SauronApp.utils.itemsToCSV = (items) => {
+        const cols = ['title', 'source_name', 'matched_label', 'by', 'url', 'time', 'ai_summary'];
+        const esc = (v) => `"${(v == null ? '' : String(v)).replace(/"/g, '""')}"`;
+        return [cols.join(','), ...items.map(it => cols.map(c => esc(it[c])).join(','))].join('\n');
+    };
+
+    SauronApp.utils.fetchAllPages = async (path, baseParams, cap = 2000) => {
+        const all = [];
+        let page = 1;
+        let totalPages = 1;
+        do {
+            const p = new URLSearchParams(baseParams);
+            p.set('page', String(page));
+            p.set('per_page', '100');
+            const res = await fetch(`${path}?${p.toString()}`);
+            if (!res.ok) break;
+            const payload = await res.json().catch(() => ({}));
+            (payload.data || []).forEach(d => all.push(d));
+            totalPages = (payload.pagination && payload.pagination.total_pages) || 1;
+            page++;
+            if (all.length >= cap) break;
+        } while (page <= totalPages);
+        return all;
+    };
+
     // Non-blocking Toast Notifications
     SauronApp.notify = (message, type = 'info') => {
         const container = SauronApp.ui.toastContainer;
@@ -250,8 +292,9 @@ function initializeApp() {
     };
 
     // Shared Feed/Archive Card Renderer
-    SauronApp.createFeedCard = (item, delay = 0) => {
+    SauronApp.createFeedCard = (item, delay = 0, options = {}) => {
         const { escapeHtml, renderMarkdownSafe, safeUrl } = SauronApp.utils;
+        const { showImport = false, showRemove = false, hideRelated = false, hideSlack = false } = options;
         const card = document.createElement('article');
         const isPending = item.summary_status === 'pending';
 
@@ -306,6 +349,23 @@ function initializeApp() {
                </div>`
             : `<div class="summary-content markdown-content text-gray-200 text-sm">${renderMarkdownSafe(item.ai_summary || 'No summary available.')}</div>`;
 
+        const slackBtnHTML = hideSlack ? '' : `
+                    <button type="button" class="send-to-slack-btn px-2.5 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${!webhookUrl || isPending ? 'disabled' : ''} title="${!webhookUrl ? 'Save a Slack Webhook URL in the header first' : 'Send alert to Slack'}">
+                        <i class="fa-brands fa-slack mr-1"></i>Slack
+                    </button>`;
+        const relatedBtnHTML = hideRelated ? '' : `
+                    <button type="button" class="find-related-btn px-2.5 py-1 rounded-md bg-indigo-950/60 hover:bg-indigo-900/70 border border-indigo-800/50 text-indigo-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="Find semantically related items ($rankFusion)">
+                        <i class="fa-solid fa-brain mr-1"></i>Related
+                    </button>`;
+        const importBtnHTML = !showImport ? '' : `
+                    <button type="button" class="import-to-vault-btn px-2.5 py-1 rounded-md bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-700/50 text-emerald-300 hover:text-white transition-colors" title="Save this to My Vault">
+                        <i class="fa-solid fa-bookmark mr-1"></i>Import
+                    </button>`;
+        const removeBtnHTML = !showRemove ? '' : `
+                    <button type="button" class="remove-from-vault-btn px-2.5 py-1 rounded-md bg-red-950/60 hover:bg-red-900/70 border border-red-800/50 text-red-300 hover:text-white transition-colors" title="Remove from My Vault">
+                        <i class="fa-solid fa-trash-can mr-1"></i>Remove
+                    </button>`;
+
         const rawTextSection = item.text && String(item.text).trim().length > 0
             ? `<details class="mt-3 pt-2.5 border-t border-gray-800/80 group">
                    <summary class="text-xs font-medium text-gray-400 hover:text-gray-200 cursor-pointer select-none inline-flex items-center gap-1.5">
@@ -336,16 +396,14 @@ function initializeApp() {
                     ${viewSourceHTML}
                 </div>
 
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-2 flex-wrap justify-end">
                     <button type="button" class="copy-summary-btn px-2 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="Copy AI summary">
                         <i class="fa-regular fa-copy"></i>
                     </button>
-                    <button type="button" class="send-to-slack-btn px-2.5 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${!webhookUrl || isPending ? 'disabled' : ''} title="${!webhookUrl ? 'Save a Slack Webhook URL in the header first' : 'Send alert to Slack'}">
-                        <i class="fa-brands fa-slack mr-1"></i>Slack
-                    </button>
-                    <button type="button" class="find-related-btn px-2.5 py-1 rounded-md bg-indigo-950/60 hover:bg-indigo-900/70 border border-indigo-800/50 text-indigo-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${isPending ? 'disabled' : ''} title="Find semantically related items ($rankFusion)">
-                        <i class="fa-solid fa-brain mr-1"></i>Related
-                    </button>
+                    ${slackBtnHTML}
+                    ${relatedBtnHTML}
+                    ${importBtnHTML}
+                    ${removeBtnHTML}
                 </div>
             </div>
 
@@ -389,4 +447,5 @@ function initializeApp() {
     initConfig(SauronApp);
     initViews(SauronApp);
     initUI(SauronApp);
+    if (typeof initRadarVault === 'function') initRadarVault(SauronApp);
 }

@@ -154,14 +154,24 @@ body {
 .feed-card {
     background-color: var(--bg-dark-secondary);
     border: 1px solid var(--border-color);
-    transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
 }
 .feed-card:hover {
     border-color: #3b4d68;
-    box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.5);
+    transform: translateY(-3px);
+    box-shadow:
+        0 16px 36px -12px rgba(0, 0, 0, 0.62),
+        0 0 0 1px rgba(0, 237, 100, 0.08),
+        0 0 26px -8px rgba(0, 237, 100, 0.22);
 }
 .feed-card.summary-pending {
     border-left: 3px solid var(--brand-yellow);
+    animation: pending-pulse 2.1s ease-in-out infinite;
+}
+@keyframes pending-pulse {
+    0%, 100% { border-left-color: rgba(245, 158, 11, 0.5); }
+    50% { border-left-color: rgba(245, 158, 11, 1); }
 }
 
 .scanning-source {
@@ -271,19 +281,32 @@ body.path-selected .mapping-target-btn {
 
 /* Navigation View Tabs */
 .view-tab-btn {
+    position: relative;
     padding: 0.75rem 1.1rem;
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--text-secondary);
-    border-bottom: 2px solid transparent;
-    transition: all 0.18s ease-in-out;
+    transition: color 0.2s ease-in-out;
     white-space: nowrap;
 }
+.view-tab-btn::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    right: 50%;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--brand-green);
+    box-shadow: 0 0 10px rgba(0, 237, 100, 0.5);
+    transition: left 0.26s cubic-bezier(0.4, 0, 0.2, 1), right 0.26s cubic-bezier(0.4, 0, 0.2, 1);
+}
 .view-tab-btn:hover { color: var(--text-primary); }
+.view-tab-btn:hover::after { left: 22%; right: 22%; }
 .view-tab-btn.active-view-tab {
     color: var(--brand-green);
-    border-bottom-color: var(--brand-green);
 }
+.view-tab-btn.active-view-tab::after { left: 0; right: 0; }
 
 /* Dashboard Table */
 .stats-table { border-collapse: collapse; width: 100%; }
@@ -335,4 +358,138 @@ body.path-selected .mapping-target-btn {
     border-color: #818cf8 !important;
     color: #e0e7ff !important;
     box-shadow: 0 0 16px rgba(99, 102, 241, 0.25);
+    animation: hybrid-glow 2.6s ease-in-out infinite;
+}
+@keyframes hybrid-glow {
+    0%, 100% { box-shadow: 0 0 14px rgba(99, 102, 241, 0.22); }
+    50% { box-shadow: 0 0 22px rgba(129, 140, 248, 0.45); }
+}
+
+/* =====================================================================
+   UI/UX POLISH LAYER — micro-interactions, tactile feedback, a11y
+   Everything below is additive and respects prefers-reduced-motion.
+   ===================================================================== */
+
+/* Tactile press + consistent easing on every button */
+button {
+    transition: transform 0.12s ease, box-shadow 0.22s ease,
+                background-color 0.2s ease, border-color 0.2s ease, color 0.16s ease, opacity 0.2s ease;
+}
+button:not(:disabled):active {
+    transform: translateY(1px) scale(0.985);
+}
+button:disabled {
+    cursor: not-allowed;
+}
+
+/* Small card action buttons lift gently on hover */
+.copy-summary-btn:hover:not(:disabled),
+.send-to-slack-btn:hover:not(:disabled),
+.find-related-btn:hover:not(:disabled),
+.edit-btn:hover,
+.remove-btn:hover,
+.scan-single-source-btn:hover {
+    transform: translateY(-1px);
+}
+
+/* Keyboard-visible focus rings (idiot-proof navigation, no mouse-focus noise) */
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible,
+summary:focus-visible {
+    outline: 2px solid var(--brand-green);
+    outline-offset: 2px;
+    border-radius: 7px;
+}
+
+/* Soft focus glow on text controls (layers on top of Tailwind border colors) */
+input:focus,
+select:focus,
+textarea:focus {
+    box-shadow: 0 0 0 3px rgba(0, 237, 100, 0.12);
+}
+
+/* Links get a smooth colour transition */
+a { transition: color 0.16s ease; }
+
+/* Toggle switch knob/track eased for a satisfying flip */
+.source-scan-toggle + div,
+.source-scan-toggle + div::after {
+    transition: all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Quota meter bars fill smoothly */
+#quota-watchers-bar, #quota-sources-bar, #quota-scans-bar, #quota-searches-bar {
+    transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Status pill dot soft entrance */
+#status-dot { transition: background-color 0.25s ease, box-shadow 0.25s ease; }
+
+/* Count/badge pills pop when they change */
+.tab-count,
+#live-feed-count-pill,
+#watchers-count-badge,
+#sources-count-badge,
+#mstash-scans-pill {
+    transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease;
+}
+
+/* Animated sheen sweep across the primary scan CTA (id persists through re-render) */
+#global-scan-control-btn {
+    position: relative;
+    overflow: hidden;
+}
+#global-scan-control-btn::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -130%;
+    width: 60%;
+    height: 100%;
+    background: linear-gradient(120deg, transparent, rgba(255, 255, 255, 0.18), transparent);
+    transform: skewX(-20deg);
+    transition: left 0.6s ease;
+    pointer-events: none;
+}
+#global-scan-control-btn:hover::before { left: 150%; }
+
+/* Toast entrance gets a colour-coded accent edge */
+#toast-container > div {
+    border-left-width: 3px;
+    box-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.7);
+}
+
+/* Modal backdrop fade + content springy entrance */
+.modal-overlay { transition: opacity 0.24s cubic-bezier(0.4, 0, 0.2, 1); }
+.modal-content { transition: transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.24s ease; }
+
+/* Surface cards get a soft hover lift in the dashboard */
+.surface-card { transition: box-shadow 0.25s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
+
+/* Empty-state radar icon gently breathes to signal "ready & waiting" */
+#placeholder .fa-radar { animation: radar-breathe 3.4s ease-in-out infinite; }
+@keyframes radar-breathe {
+    0%, 100% { transform: scale(1); opacity: 0.8; }
+    50% { transform: scale(1.08); opacity: 1; }
+}
+
+/* Spinners keep a consistent accent everywhere */
+.fa-circle-notch.fa-spin { filter: drop-shadow(0 0 4px rgba(0, 237, 100, 0.25)); }
+
+/* Respect users who prefer less motion — disable non-essential animation */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+    }
+    .feed-card:hover,
+    .copy-summary-btn:hover,
+    .send-to-slack-btn:hover,
+    .find-related-btn:hover,
+    button:active {
+        transform: none !important;
+    }
 }

@@ -19,9 +19,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy requirements first to maximize Docker layer caching
 COPY requirements.txt /app/requirements.txt
 
-# Install app dependencies + Gunicorn for production SSE streaming
+# Install app dependencies + Gunicorn (pinned) for production SSE streaming
 RUN pip install --upgrade pip && \
-    pip install -r requirements.txt gunicorn
+    pip install -r requirements.txt gunicorn==27.0.1
 
 # Copy application source
 COPY . /app
@@ -33,9 +33,9 @@ USER sauron
 
 EXPOSE 5001
 
-# Healthcheck against the root UI route
+# Healthcheck against the lightweight liveness route (no template render, no DB round-trip)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:${FLASK_PORT}/ > /dev/null || exit 1
+    CMD curl -fsS http://127.0.0.1:${FLASK_PORT}/healthz > /dev/null || exit 1
 
 # IMPORTANT: Keep --workers 1 so in-memory SSE EventBroadcaster & scan state stay unified,
 # while --threads 16 + --timeout 0 handle concurrent long-lived /stream SSE clients smoothly.

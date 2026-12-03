@@ -379,6 +379,29 @@ function initViews(app) {
         }
     }
 
+    async function exportMatches(format) {
+        const params = new URLSearchParams({
+            sort_by: 'time',
+            sort_order: state.matchesState.sortOrder,
+            query: state.matchesState.query || '',
+        });
+        state.matchesState.sources.forEach(s => params.append('source_name', s));
+        try {
+            app.notify('Preparing export…', 'info');
+            const items = await utils.fetchAllPages('/matches', params);
+            if (!items.length) { app.notify('Nothing to export.', 'warning'); return; }
+            const stamp = new Date().toISOString().split('T')[0];
+            if (format === 'csv') {
+                utils.downloadFile(`sauron-matches-${stamp}.csv`, utils.itemsToCSV(items), 'text/csv;charset=utf-8');
+            } else {
+                utils.downloadFile(`sauron-matches-${stamp}.json`, JSON.stringify(items, null, 2), 'application/json');
+            }
+            app.notify(`Exported ${items.length} match(es).`, 'success');
+        } catch (err) {
+            app.notify(`Export failed: ${err.message}`, 'error');
+        }
+    }
+
     function renderMatchesSourceFilters() {
         if (!ui.matchesSourceFiltersContainer) return;
         ui.matchesSourceFiltersContainer.innerHTML = '';
@@ -463,6 +486,11 @@ function initViews(app) {
                 fetchMatches(true);
             }
         });
+
+        const exportCsvBtn = document.getElementById('matches-export-csv-btn');
+        const exportJsonBtn = document.getElementById('matches-export-json-btn');
+        if (exportCsvBtn) exportCsvBtn.addEventListener('click', () => exportMatches('csv'));
+        if (exportJsonBtn) exportJsonBtn.addEventListener('click', () => exportMatches('json'));
     }
 
     function handleViewSwitch(viewId) {

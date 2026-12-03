@@ -813,11 +813,13 @@ function initConfig(app) {
 
     function handleRemove(type, data) {
         if (type === 'listener') {
+            if (!confirm(`Delete the Watcher "${data.label}"?\n\nThe Eye will stop monitoring this keyword pattern.`)) return;
             state.currentPatterns = state.currentPatterns.filter(p => p.label !== data.label);
             renderPatterns();
             updatePatterns();
             app.notify(`Removed Watcher "${data.label}".`, 'info');
         } else if (type === 'source') {
+            if (!confirm(`Delete the API Source "${data.name}"?\n\nYou'll need to reconfigure it from scratch to scan it again.`)) return;
             state.apiSources = state.apiSources.filter(s => s.name !== data.name);
             renderSources();
             updateSources();

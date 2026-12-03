@@ -21,6 +21,8 @@ npm run build:css
 
 Commit the updated `static/tailwind.css` with your changes. For continuous rebuilding during development, use `npm run watch:css`.
 
+The app requires an m-stash account before opening a workspace. Signing out clears the browser's cached Watchers, API Sources, Slack webhook, and auto-scan setting; sign in again to restore the saved workspace. Run the authentication regression tests with `node --test tests/auth-lifecycle.test.cjs`.
+
 -----
 
 ## The Power Behind the Eye: Why MongoDB Atlas?

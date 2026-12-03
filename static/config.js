@@ -70,11 +70,13 @@ function initConfig(app) {
 
     function setupConfigControls() {
         ui.slackWebhookUrlInput.value = localStorage.getItem('slackWebhookUrl') || '';
-        ui.saveWebhookBtn.addEventListener('click', () => {
+        ui.saveWebhookBtn.addEventListener('click', async () => {
             const val = ui.slackWebhookUrlInput.value.trim();
             localStorage.setItem('slackWebhookUrl', val);
-            app.notify(val ? 'Slack Webhook URL saved.' : 'Slack Webhook URL cleared.', 'success');
             if (app.updateAllSlackButtons) app.updateAllSlackButtons();
+            if (await window.sauronSyncWorkspace()) {
+                app.notify(val ? 'Slack Webhook URL saved.' : 'Slack Webhook URL cleared.', 'success');
+            }
         });
         ui.configStatusBtn.addEventListener('click', () => {
             ui.configPopover.classList.toggle('hidden');

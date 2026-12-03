@@ -775,9 +775,6 @@
                         <p class="text-xs text-gray-400">Powered by m-stash personal workspaces</p>
                     </div>
                 </div>
-                <button type="button" id="mstash-close-auth-btn" class="text-gray-400 hover:text-white p-1">
-                    <i class="fa-solid fa-xmark text-lg"></i>
-                </button>
             </div>
 
             <!-- Mode Tabs -->
@@ -820,6 +817,7 @@
                     class="w-full py-2.5 px-4 text-sm font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/60 transition-all flex items-center justify-center">
                     <span>Sign In</span>
                 </button>
+                <button type="button" id="mstash-modal-logout-btn" class="hidden w-full py-2 text-sm text-gray-300 hover:text-white">Sign Out</button>
             </form>
         </div>
     </div>
@@ -871,6 +869,7 @@
             sessionStorage.removeItem('sauron_mstash_identity');
         }
         let isHydratingWorkspace = false;
+        let isEndingSession = false;
 
         const quotaState = {
             watchers: 0,
@@ -884,6 +883,20 @@
         const getStash = () => window.mStash || null;
         const isSignedIn = () => Boolean(getStash() && getStash().token);
         const getToken = () => { const s = getStash(); return (s && s.token) || null; };
+
+        function endSession(message) {
+            if (isEndingSession) return;
+            isEndingSession = true;
+            const stash = getStash();
+            if (stash) stash.logout();
+            sessionStorage.removeItem('sauron_mstash_identity');
+            sessionStorage.setItem('sauron_auth_message', message);
+            localStorage.removeItem('localPatterns');
+            localStorage.removeItem('localApiSources');
+            localStorage.removeItem('slackWebhookUrl');
+            localStorage.removeItem('autoScanMinutes');
+            window.location.reload();
+        }
 
         // Attach the signed-in user's m-stash Bearer token so the Flask backend can verify
         // the session server-side (require_mstash_auth) before any AI / DB / network work.
@@ -919,11 +932,7 @@
 
         function handleMStashError(err, fallbackMsg = 'm-stash request failed.') {
             if (err && err.status === 401) {
-                const stash = getStash();
-                if (stash) stash.logout();
-                sessionStorage.removeItem('sauron_mstash_identity');
-                currentUserIdentity = null;
-                openAuthModal('login', 'Your session expired. Please sign in again.');
+                endSession('Your session expired. Please sign in again.');
                 return;
             }
             const apiMsg = toText((err && err.body) || err, fallbackMsg) || fallbackMsg;
@@ -1044,13 +1053,13 @@
                 quotaState.searches = Number(d.searches || 0);
                 renderQuotaUI();
             } catch (err) {
-                if (err && err.status !== 404) handleMStashError(err);
+                if (!err || err.status !== 404) throw err;
             }
         }
 
         async function saveWorkspaceToMStash(patterns, sources) {
             const stash = getStash();
-            if (!stash || !stash.token || isHydratingWorkspace) return;
+            if (!stash || !stash.token || isHydratingWorkspace) return false;
 
             const payload = {
                 title: 'Eye of Sauron Workspace',
@@ -1072,35 +1081,45 @@
                         throw err;
                     }
                 }
+                return true;
             } catch (err) {
                 handleMStashError(err, 'Failed to sync workspace to m-stash.');
+                return false;
             }
         }
+        window.sauronSyncWorkspace = saveWorkspaceToMStash;
 
         // Apply a workspace record to the backend + live UI (used for both hydrate & first-run seed).
         async function applyWorkspace(d) {
             if (!d) return;
             const tasks = [];
 
+            for (const [path, list] of [['/patterns', d.patterns], ['/api-sources', d.sources]]) {
+                if (!Array.isArray(list)) continue;
+                tasks.push(nativeFetch(path, withAuth({
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(list),
+                })));
+            }
+            const responses = await Promise.all(tasks);
+            for (const response of responses) {
+                if (!response.ok) {
+                    const error = new Error(`Could not load workspace: HTTP ${response.status}`);
+                    error.status = response.status;
+                    throw error;
+                }
+            }
+
             if (Array.isArray(d.patterns)) {
                 quotaState.watchers = d.patterns.length;
                 localStorage.setItem('localPatterns', JSON.stringify(d.patterns));
-                tasks.push(nativeFetch('/patterns', withAuth({
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(d.patterns),
-                })));
                 if (window.SauronApp?.state) window.SauronApp.state.currentPatterns = d.patterns;
             }
 
             if (Array.isArray(d.sources)) {
                 quotaState.sources = d.sources.length;
                 localStorage.setItem('localApiSources', JSON.stringify(d.sources));
-                tasks.push(nativeFetch('/api-sources', withAuth({
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(d.sources),
-                })));
                 if (window.SauronApp?.state) {
                     window.SauronApp.state.apiSources = d.sources;
                     if (window.SauronApp.renderSources) window.SauronApp.renderSources();
@@ -1136,7 +1155,6 @@
                         </div>`).join('');
             }
 
-            await Promise.all(tasks);
         }
 
         async function hydrateWorkspaceFromMStash() {
@@ -1152,12 +1170,7 @@
                     if (!(err && err.status === 404)) throw err;
                 }
 
-                const isEmpty = !d || (
-                    (!Array.isArray(d.patterns) || d.patterns.length === 0) &&
-                    (!Array.isArray(d.sources) || d.sources.length === 0)
-                );
-
-                if (isEmpty) {
+                if (!d) {
                     // First run: seed a starter workspace so new users get instant value.
                     d = { patterns: STARTER_WORKSPACE.patterns.slice(), sources: STARTER_WORKSPACE.sources.slice() };
                     try {
@@ -1167,13 +1180,19 @@
                             visibility: 'private',
                             data: { patterns: d.patterns, sources: d.sources, slackWebhookUrl: '' },
                         });
-                    } catch (e) { /* record may already exist; applyWorkspace still seeds backend + UI */ }
+                    } catch (e) {
+                        if (e.status !== 409) throw e;
+                        const rec = await stash.me.get(CONFIG_TYPE, CONFIG_SLUG);
+                        d = rec && (rec.data || rec.record?.data);
+                        if (!d) throw new Error('Existing workspace could not be loaded.');
+                    }
                     toast('Welcome! Starter Watchers and a Hacker News AI source are ready — press Scan All to begin.', 'success');
                 }
 
+                if (!Array.isArray(d.patterns) || !Array.isArray(d.sources)) {
+                    throw new Error('Saved workspace is missing Watchers or API Sources.');
+                }
                 await applyWorkspace(d);
-            } catch (err) {
-                handleMStashError(err);
             } finally {
                 isHydratingWorkspace = false;
                 renderQuotaUI();
@@ -1186,15 +1205,23 @@
             const method = (init.method || 'GET').toUpperCase();
 
             const isSameOriginApi = url.startsWith('/');
+            const requestToken = getToken();
 
             // Forward the Bearer token on EVERY same-origin API request (GET + POST):
             // /scan-*, /generate-summary, /hybrid-search, /patterns, /api-sources, /matches, etc.
             if (isSameOriginApi) {
                 init = withAuth(init);
             }
+            const send = async () => {
+                const response = await nativeFetch(input, init);
+                if (isSameOriginApi && requestToken && response.status === 401 && getToken() === requestToken) {
+                    endSession('Your session could not be verified. Please sign in again.');
+                }
+                return response;
+            };
 
             if (!isSameOriginApi || method !== 'POST') {
-                return nativeFetch(input, init);
+                return send();
             }
 
             const syntheticError = (message, status = 429) => new Response(
@@ -1214,7 +1241,7 @@
                     toast(`Constraint reached: Maximum ${USER_LIMITS.MAX_WATCHERS} Watchers per user.`, 'warning');
                     return syntheticError(`Maximum ${USER_LIMITS.MAX_WATCHERS} Watchers per user.`);
                 }
-                const res = await nativeFetch(input, init);
+                const res = await send();
                 if (res.ok) {
                     quotaState.watchers = list.length;
                     renderQuotaUI();
@@ -1235,7 +1262,7 @@
                     toast(`Constraint reached: Maximum ${USER_LIMITS.MAX_SOURCES} API Sources per user.`, 'warning');
                     return syntheticError(`Maximum ${USER_LIMITS.MAX_SOURCES} API Sources per user.`);
                 }
-                const res = await nativeFetch(input, init);
+                const res = await send();
                 if (res.ok) {
                     quotaState.sources = list.length;
                     renderQuotaUI();
@@ -1248,21 +1275,21 @@
             if (url.startsWith('/scan-source') || url.startsWith('/scan-all-sources')) {
                 const allowed = await consumeDailyQuota('scans', USER_LIMITS.DAILY_SCANS, 'scans');
                 if (!allowed) return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_SCANS} scans reached.`);
-                return nativeFetch(input, init);
+                return send();
             }
 
             // 4. Enforce Daily Manual Summaries quota (50 / UTC day)
             if (url.startsWith('/generate-summary')) {
                 const allowed = await consumeDailyQuota('summaries', USER_LIMITS.DAILY_MANUAL_SUMMARIES, 'manual AI summaries');
                 if (!allowed) return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_MANUAL_SUMMARIES} summaries reached.`);
-                return nativeFetch(input, init);
+                return send();
             }
 
             // 5. Enforce Daily Hybrid Searches quota (60 / UTC day)
             if (url.startsWith('/hybrid-search')) {
                 const allowed = await consumeDailyQuota('searches', USER_LIMITS.DAILY_HYBRID_SEARCHES, 'Hybrid AI searches');
                 if (!allowed) return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_HYBRID_SEARCHES} Hybrid AI searches reached.`);
-                return nativeFetch(input, init);
+                return send();
             }
 
             // 6. Require sign-in for Slack notifications & Live API Previews
@@ -1273,7 +1300,7 @@
                 }
             }
 
-            return nativeFetch(input, init);
+            return send();
         };
 
         // --- Auth Modal UI Wiring ---
@@ -1310,6 +1337,7 @@
                 setAuthMode(mode);
             }
             const errBox = document.getElementById('mstash-auth-error');
+            document.getElementById('mstash-modal-logout-btn').classList.toggle('hidden', !isSignedIn());
             if (bannerMessage) {
                 errBox.textContent = toText(bannerMessage);
                 errBox.classList.remove('hidden');
@@ -1323,19 +1351,8 @@
             setTimeout(() => document.getElementById(mode === 'signup' ? 'mstash-username' : 'mstash-email')?.focus(), 80);
         }
 
-        function closeAuthModal() {
-            const modal = document.getElementById('mstash-auth-modal');
-            if (!modal) return;
-            const card = modal.querySelector('.modal-content');
-            modal.classList.add('opacity-0');
-            if (card) card.classList.add('scale-95');
-            setTimeout(() => modal.classList.add('hidden'), 240);
-        }
-
         document.addEventListener('DOMContentLoaded', () => {
             const openBtn = document.getElementById('mstash-open-auth-btn');
-            const closeBtn = document.getElementById('mstash-close-auth-btn');
-            const modal = document.getElementById('mstash-auth-modal');
             const tabLogin = document.getElementById('mstash-tab-login');
             const tabSignup = document.getElementById('mstash-tab-signup');
             const form = document.getElementById('mstash-auth-form');
@@ -1345,8 +1362,6 @@
             const syncNowBtn = document.getElementById('mstash-sync-now-btn');
 
             openBtn?.addEventListener('click', () => openAuthModal('login'));
-            closeBtn?.addEventListener('click', closeAuthModal);
-            modal?.addEventListener('click', (e) => { if (e.target === modal) closeAuthModal(); });
             tabLogin?.addEventListener('click', () => setAuthMode('login'));
             tabSignup?.addEventListener('click', () => setAuthMode('signup'));
 
@@ -1364,19 +1379,17 @@
             });
 
             syncNowBtn?.addEventListener('click', async () => {
-                await saveWorkspaceToMStash();
-                toast('Workspace synced to m-stash cloud!', 'success');
-                popover?.classList.add('hidden');
+                if (await saveWorkspaceToMStash()) {
+                    toast('Workspace synced to m-stash cloud!', 'success');
+                    popover?.classList.add('hidden');
+                }
             });
 
             logoutBtn?.addEventListener('click', () => {
-                const stash = getStash();
-                if (stash) stash.logout();
-                sessionStorage.removeItem('sauron_mstash_identity');
-                currentUserIdentity = null;
-                popover?.classList.add('hidden');
-                toast('Signed out of m-stash.', 'info');
-                renderQuotaUI();
+                endSession('You have signed out. Sign in to open your workspace.');
+            });
+            document.getElementById('mstash-modal-logout-btn')?.addEventListener('click', () => {
+                endSession('You have signed out. Sign in to open your workspace.');
             });
 
             form?.addEventListener('submit', async (e) => {
@@ -1416,6 +1429,7 @@
                     const result = authMode === 'signup'
                         ? await stash.signup({ email, password, username })
                         : await stash.login({ email, password });
+                    if (!isSignedIn()) throw new Error('Authentication did not return a session. Please try again.');
 
                     let identity = result?.user?.username || result?.user?.email || result?.namespace
                         || (authMode === 'signup' ? username : email.split('@')[0]);
@@ -1426,9 +1440,8 @@
                     currentUserIdentity = identity;
                     sessionStorage.setItem('sauron_mstash_identity', identity);
 
-                    closeAuthModal();
                     form.reset();
-                    toast(`Welcome, ${identity}! Workspace ready.`, 'success');
+                    window.location.reload();
                 } catch (err) {
                     errBox.textContent = toText((err && err.body) || err, 'Authentication failed.') || 'Authentication failed.';
                     errBox.classList.remove('hidden');
@@ -1438,34 +1451,23 @@
                 }
             });
 
-            // Subscribe reactively to m-stash token lifecycle
-            const stash = getStash();
-            if (stash && typeof stash.subscribe === 'function') {
-                stash.subscribe(async (token) => {
-                    renderQuotaUI();
-                    // (Re)open the user-scoped SSE stream with the fresh token, or tear it down on logout.
-                    if (window.SauronApp && typeof window.SauronApp.reconnectStream === 'function') {
-                        window.SauronApp.reconnectStream();
-                    }
-                    if (token) {
-                        await Promise.all([loadTodayUsage(), hydrateWorkspaceFromMStash()]);
-                    } else {
-                        quotaState.scans = 0;
-                        quotaState.summaries = 0;
-                        quotaState.searches = 0;
-                        renderQuotaUI();
-                    }
-                });
-            }
-
             if (isSignedIn()) {
-                loadTodayUsage();
-                setTimeout(hydrateWorkspaceFromMStash, 400);
+                window.sauronSessionReady = Promise.all([loadTodayUsage(), hydrateWorkspaceFromMStash()])
+                    .then(() => true)
+                    .catch(error => {
+                        console.error('Could not load your workspace:', error);
+                        if (error && error.status === 401) {
+                            endSession('Your session expired. Please sign in again.');
+                        } else if (isSignedIn()) {
+                            openAuthModal('login', 'Could not load your workspace. Check your connection and refresh the page.');
+                        }
+                        return false;
+                    });
             } else {
-                // Prompt sign-in smoothly on initial visit
-                setTimeout(() => {
-                    if (!isSignedIn()) openAuthModal('login');
-                }, 600);
+                window.sauronSessionReady = Promise.resolve(false);
+                const message = sessionStorage.getItem('sauron_auth_message') || '';
+                sessionStorage.removeItem('sauron_auth_message');
+                openAuthModal('login', message);
             }
             renderQuotaUI();
         });

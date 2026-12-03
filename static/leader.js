@@ -4,6 +4,7 @@
 const myTabId = `sauron-tab-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 let isLeader = false;
 let isAppInitialized = false;
+let isAppInitializing = false;
 let leaderCheckInterval = null;
 let eventSource = null;
 
@@ -61,10 +62,19 @@ function becomeLeader() {
         console.log(`Tab ${myTabId} elected LEADER.`);
         isLeader = true;
         hideMultiTabOverlay();
-        if (!isAppInitialized) {
-            initializeApp();
-            isAppInitialized = true;
-        } else if (!eventSource) {
+        if (!isAppInitialized && !isAppInitializing) {
+            isAppInitializing = true;
+            window.sauronSessionReady.then(ready => {
+                if (ready && isLeader && window.mStash?.token && !isAppInitialized) {
+                    initializeApp();
+                    isAppInitialized = true;
+                }
+            }).catch(error => {
+                console.error('Unable to initialize the workspace:', error);
+            }).finally(() => {
+                isAppInitializing = false;
+            });
+        } else if (isAppInitialized && !eventSource) {
             // Re-open SSE cleanly if taking back leadership without re-binding DOM listeners
             window.location.reload();
             return;

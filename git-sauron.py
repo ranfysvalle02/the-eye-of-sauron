@@ -336,7 +336,7 @@ def send_to_slack():
                         {"type": "mrkdwn", "text": f"*Source:* <{item_url}|View on GitHub>"}
                 ]},
                 {"type": "divider"},
-                { "type": "context", "elements": [ {"type": "mrkdwn", "text": "Sent from The-Eye-Of-Sauron 👁️"} ] }
+                { "type": "context", "elements": [ {"type": "mrkdwn", "text": "Sent from The-Eye-Of-Sauron"} ] }
             ]
         }
         
@@ -360,7 +360,7 @@ HTML_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>The-Eye-Of-Sauron 👁️ | GitHub Scanner</title>
+    <title>The-Eye-Of-Sauron | GitHub Scanner</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -387,7 +387,7 @@ HTML_TEMPLATE = """
 
     <header class="flex items-center justify-between p-4 border-b brand-border shadow-lg flex-wrap gap-4">
         <div class="flex items-center space-x-3">
-            <h1 class="text-2xl font-bold text-white">The-Eye-Of-Sauron <span class="brand-green">👁️</span></h1>
+            <h1 class="text-2xl font-bold text-white flex items-center gap-3">The-Eye-Of-Sauron <img src="/static/d-eye.png" alt="" style="width:42px;height:42px;object-fit:contain;filter:drop-shadow(0 0 10px rgba(255,90,0,.7))"></h1>
         </div>
         <div class="flex items-center space-x-4 flex-wrap gap-4">
              <div class="flex items-center space-x-2">
@@ -930,7 +930,7 @@ if __name__ == '__main__':
         logging.error(f"FATAL: Invalid format for SEARCH_PATTERNS. Using empty list. Error: {e}")
         update_search_patterns([])
 
-    print("--- The-Eye-Of-Sauron 👁️  (GitHub Scanner) ---")
+    print("--- The-Eye-Of-Sauron (GitHub Scanner) ---")
     print(f"🚀 Starting server at http://{host}:{port}")
     print("👉 Open the URL in your browser to get started!")
     print("--------------------------------------------------")

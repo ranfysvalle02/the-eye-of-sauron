@@ -90,50 +90,161 @@ body {
 .modal-content { transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1); }
 .sidebar-section { border-top: 1px solid var(--border-color); padding-top: 1.15rem; }
 
-/* Eye of Sauron Scanner Animation */
-.sauron-eye-container {
+/* The Eye — transparent PNG, never clipped, with SVG rings + a gaze sweep */
+.eye-stage {
     position: relative;
-    width: 112px;
-    height: 112px;
-    overflow: hidden;
-    border-radius: 9999px;
+    width: var(--eye, 150px);
+    height: var(--eye, 150px);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    pointer-events: none;
 }
-.sauron-eye {
+.eye-rings {
     position: absolute;
-    inset: 12px;
-    background: radial-gradient(circle, #ff4500 8%, #ff8c00 22%, #ffd700 34%, #090d14 62%);
-    border-radius: 50% / 32%;
-    animation: pulse-eye 3.2s infinite ease-in-out;
+    inset: -14%;
+    width: 128%;
+    height: 128%;
+    overflow: visible;
+    opacity: 0;
 }
-.sauron-eye::before {
-    content: '';
-    position: absolute;
-    top: 22%;
-    left: 46%;
-    width: 8%;
-    height: 56%;
-    background: #05070b;
-    border-radius: 50%;
-    box-shadow: 0 0 8px #ff4500;
-}
-.scan-beam {
-    position: absolute;
-    top: 48%;
-    left: -25%;
-    width: 150%;
-    height: 6px;
-    background: linear-gradient(90deg, transparent, rgba(0, 237, 100, 0.65), transparent);
+.eye-rings .ring {
+    fill: none;
+    stroke-linecap: round;
+    transform-box: fill-box;
     transform-origin: center;
-    animation: sweep 2.6s ease-in-out infinite alternate;
+}
+.ring-outer {
+    stroke: rgba(255, 120, 40, 0.55);
+    stroke-width: 1.25;
+    stroke-dasharray: 8 14;
+}
+.ring-mid {
+    stroke: rgba(255, 210, 120, 0.4);
+    stroke-width: 1;
+    stroke-dasharray: 2 10;
+}
+.ring-iris {
+    stroke: rgba(255, 80, 20, 0.7);
+    stroke-width: 1.4;
+    stroke-dasharray: 18 46;
+}
+.eye-halo {
+    position: absolute;
+    inset: 8%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 90, 10, 0.38) 0%, rgba(255, 40, 0, 0.08) 46%, transparent 70%);
+    filter: blur(8px);
+    z-index: 0;
+}
+.eye-img {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    user-select: none;
+    -webkit-user-drag: none;
+    filter: drop-shadow(0 0 12px rgba(255, 70, 0, 0.45)) drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45));
+}
+.eye-gaze {
+    position: absolute;
+    z-index: 2;
+    left: 16%;
+    width: 68%;
+    height: 14%;
+    top: 30%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, rgba(255, 248, 220, 0.0) 12%, rgba(255, 244, 210, 0.85) 50%, transparent 88%);
+    mix-blend-mode: screen;
+    filter: blur(0.6px);
+    opacity: 0;
+    pointer-events: none;
+}
+.eye-stage--mark {
+    width: 46px;
+    height: 46px;
+}
+.eye-stage--mark .eye-rings,
+.eye-stage--mark .eye-gaze,
+.eye-stage--idle .eye-gaze,
+.eye-stage--paused .eye-gaze { display: none; }
+.eye-stage--mark .eye-halo { inset: 0; filter: blur(6px); }
+.eye-stage--mark .eye-img { animation: eye-breathe 4.8s ease-in-out infinite; }
+.eye-stage--idle .eye-img { animation: eye-breathe 4.4s ease-in-out infinite; }
+.eye-stage--idle .eye-rings { opacity: 0.55; }
+.eye-stage--idle .ring-outer { animation: eye-spin 22s linear infinite; }
+.eye-stage--watch .eye-rings,
+.eye-stage--search .eye-rings { opacity: 1; }
+.eye-stage--watch .ring-outer,
+.eye-stage--search .ring-outer { animation: eye-spin 9s linear infinite; }
+.eye-stage--watch .ring-mid,
+.eye-stage--search .ring-mid { animation: eye-spin 14s linear infinite reverse; }
+.eye-stage--watch .ring-iris,
+.eye-stage--search .ring-iris { animation: eye-spin 5.5s linear infinite; }
+.eye-stage--watch .eye-gaze { opacity: 0.9; animation: eye-gaze 2.4s ease-in-out infinite; }
+.eye-stage--search .eye-gaze { opacity: 1; animation: eye-gaze 1.15s ease-in-out infinite; }
+.eye-stage--watch .eye-img { animation: eye-breathe 2.2s ease-in-out infinite; }
+.eye-stage--search .eye-img {
+    animation: eye-breathe 1.35s ease-in-out infinite;
+    filter: drop-shadow(0 0 22px rgba(255, 120, 20, 0.85)) drop-shadow(0 0 48px rgba(255, 40, 0, 0.35));
+}
+.eye-stage--paused { filter: saturate(0.55) brightness(0.72); }
+.eye-stage--paused .eye-img { animation: eye-breathe 5.5s ease-in-out infinite; }
+.eye-stage--paused .eye-rings { opacity: 0.25; }
+
+.eye-moment {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 1.25rem 0 0.5rem;
+}
+.eye-caption {
+    margin-top: 0.35rem;
+    font-size: 0.92rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: #f3f4f6;
 }
 
-@keyframes pulse-eye {
-    0%, 100% { transform: scale(0.97); box-shadow: 0 0 14px rgba(255, 140, 0, 0.55); }
-    50% { transform: scale(1.04); box-shadow: 0 0 26px rgba(255, 69, 0, 0.85), 0 0 42px rgba(255, 140, 0, 0.45); }
+.search-eye-slot {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    width: 26px;
+    height: 26px;
+    transform: translateY(-50%);
+    pointer-events: none;
 }
-@keyframes sweep {
-    from { transform: rotate(-22deg); }
-    to { transform: rotate(22deg); }
+.search-eye {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    transform: scale(0.82);
+    opacity: 0.42;
+    filter: drop-shadow(0 0 5px rgba(255, 90, 0, 0.35));
+    transition: opacity 0.25s ease, transform 0.25s ease, filter 0.25s ease;
+}
+.search-eye-wrap:focus-within .search-eye,
+.search-eye-wrap.is-querying .search-eye {
+    opacity: 1;
+    transform: scale(1);
+    filter: drop-shadow(0 0 8px rgba(255, 140, 30, 0.9));
+}
+.search-eye-wrap.is-querying .search-eye { animation: eye-breathe 1.2s ease-in-out infinite; }
+
+@keyframes eye-breathe {
+    0%, 100% { transform: scale(0.96); }
+    50% { transform: scale(1.045); }
+}
+.eye-img,
+.search-eye { transform-origin: center; }
+@keyframes eye-spin { to { transform: rotate(360deg); } }
+@keyframes eye-gaze {
+    0% { top: 22%; opacity: 0.15; }
+    45% { opacity: 0.95; }
+    100% { top: 64%; opacity: 0.15; }
 }
 
 /* Smooth Non-Clipping Card Entrance */
@@ -344,9 +455,9 @@ body.path-selected .mapping-target-btn {
 
 #controls-container {
     background-color: var(--bg-dark-secondary);
-    background-image: radial-gradient(circle at center, rgba(0, 237, 100, 0.11) 0%, transparent 65%);
-    border: 1px solid rgba(0, 237, 100, 0.32);
-    box-shadow: inset 0 0 24px rgba(0, 237, 100, 0.12), 0 8px 24px rgba(0, 0, 0, 0.3);
+    background-image: radial-gradient(circle at center, rgba(255, 80, 10, 0.18) 0%, transparent 68%);
+    border: 1px solid rgba(255, 110, 40, 0.34);
+    box-shadow: inset 0 0 28px rgba(255, 70, 0, 0.12), 0 8px 24px rgba(0, 0, 0, 0.3);
 }
 #controls-container .scan-paused-animation {
     animation: pulse-paused 2.2s infinite ease-in-out;
@@ -466,13 +577,6 @@ a { transition: color 0.16s ease; }
 
 /* Surface cards get a soft hover lift in the dashboard */
 .surface-card { transition: box-shadow 0.25s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
-
-/* Empty-state radar icon gently breathes to signal "ready & waiting" */
-#placeholder .fa-radar { animation: radar-breathe 3.4s ease-in-out infinite; }
-@keyframes radar-breathe {
-    0%, 100% { transform: scale(1); opacity: 0.8; }
-    50% { transform: scale(1.08); opacity: 1; }
-}
 
 /* Spinners keep a consistent accent everywhere */
 .fa-circle-notch.fa-spin { filter: drop-shadow(0 0 4px rgba(0, 237, 100, 0.25)); }

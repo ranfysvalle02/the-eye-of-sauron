@@ -15,9 +15,7 @@ function showMultiTabOverlay() {
         overlay.style.cssText = 'position:fixed;inset:0;background:rgba(11,15,23,0.96);backdrop-filter:blur(10px);color:#F9FAFB;display:grid;place-content:center;text-align:center;font-family:Inter,sans-serif;z-index:9999;padding:1.5rem;';
         overlay.innerHTML = `
             <div style="max-width:420px;background:#151c28;border:1px solid #2a3649;border-radius:1rem;padding:2rem;box-shadow:0 20px 50px rgba(0,0,0,0.6);">
-                <div style="width:64px;height:64px;margin:0 auto 1rem;border-radius:9999px;background:rgba(0,237,100,0.12);border:1px solid rgba(0,237,100,0.35);display:grid;place-content:center;font-size:1.75rem;">
-                    👁️
-                </div>
+                <img src="/static/d-eye.png" alt="" style="width:92px;height:92px;object-fit:contain;margin:0 auto 0.75rem;display:block;filter:drop-shadow(0 0 16px rgba(255,90,0,0.65));">
                 <h1 style="color:#00ED64;font-size:1.35rem;font-weight:700;margin:0;">One Tab to Rule Them All</h1>
                 <p style="color:#9ca3af;font-size:0.9rem;line-height:1.5;margin:0.75rem 0 1.5rem;">
                     The-Eye-Of-Sauron is currently active in another browser tab. Switch to that tab or make this tab the active monitor.

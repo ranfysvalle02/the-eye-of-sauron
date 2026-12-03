@@ -42,7 +42,7 @@ function initRadarVault(app) {
         if (radarLoading) return;
         radarLoading = true;
         radar.results.innerHTML = '';
-        radar.placeholder.innerHTML = spinner('indigo');
+        radar.placeholder.innerHTML = `<div class="eye-moment">${app.eyeHTML('watch', 124)}<p class="text-xs text-gray-400">Opening the shared radar…</p></div>`;
         try {
             const res = await fetch('/radar?per_page=30');
             const payload = await res.json().catch(() => ({}));
@@ -65,7 +65,8 @@ function initRadarVault(app) {
         if (radarLoading) return;
         radarLoading = true;
         radar.results.innerHTML = '';
-        radar.placeholder.innerHTML = `${spinner('indigo')}<p class="text-xs text-gray-400 mt-2">Running Atlas $rankFusion (Vector + Full-Text)…</p>`;
+        document.getElementById('radar-search-wrap')?.classList.add('is-querying');
+        radar.placeholder.innerHTML = `<div class="eye-moment">${app.eyeHTML('search', 150)}<p class="eye-caption">The Eye is searching the radar</p><p class="text-xs text-gray-400">Vector + full-text rank fusion</p></div>`;
         try {
             const res = await fetch('/radar/search', {
                 method: 'POST',
@@ -79,6 +80,7 @@ function initRadarVault(app) {
             radar.placeholder.innerHTML = emptyState('fa-triangle-exclamation', 'Search failed', err.message);
         } finally {
             radarLoading = false;
+            document.getElementById('radar-search-wrap')?.classList.remove('is-querying');
         }
     }
 
@@ -87,8 +89,8 @@ function initRadarVault(app) {
         radar.badge.textContent = isSearch ? `${items.length} hybrid matches` : `${total} live signals`;
         if (!items.length) {
             radar.placeholder.innerHTML = isSearch
-                ? emptyState('fa-box-open', 'No matches on the radar yet', 'Try a broader AI topic, or check back as the radar refreshes.')
-                : emptyState('fa-satellite-dish', 'Radar is warming up', 'The shared scanner mines Hacker News every few minutes. Check back shortly.');
+                ? `<div class="eye-moment">${app.eyeHTML('paused', 112)}<p class="eye-caption">Nothing in view</p><p class="text-xs text-gray-400">Try a broader AI topic, or wait for the next sweep.</p></div>`
+                : `<div class="eye-moment">${app.eyeHTML('idle', 140)}<p class="eye-caption">The radar is warming up</p><p class="text-xs text-gray-400">Hacker News comments about AI land here every few minutes.</p></div>`;
             return;
         }
         radar.placeholder.innerHTML = '';

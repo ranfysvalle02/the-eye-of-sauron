@@ -11,6 +11,22 @@ const SauronApp = {
 // and the Radar/Vault module can integrate with the app.
 window.SauronApp = SauronApp;
 
+// Shared Eye markup. The PNG stays unclipped; SVG rings and the gaze bar are layered on top.
+SauronApp.eyeHTML = function (mode, size) {
+    const px = Number(size) || 150;
+    const safeMode = ['idle', 'watch', 'search', 'paused', 'mark'].includes(mode) ? mode : 'idle';
+    return `<div class="eye-stage eye-stage--${safeMode}" style="--eye:${px}px" aria-hidden="true">
+        <svg class="eye-rings" viewBox="0 0 200 200">
+            <circle class="ring ring-outer" cx="100" cy="100" r="94"></circle>
+            <circle class="ring ring-mid" cx="100" cy="100" r="80"></circle>
+            <ellipse class="ring ring-iris" cx="100" cy="100" rx="74" ry="48"></ellipse>
+        </svg>
+        <span class="eye-halo"></span>
+        <img class="eye-img" src="/static/d-eye.png" alt="" draggable="false">
+        <span class="eye-gaze"></span>
+    </div>`;
+};
+
 function initializeApp() {
     console.log(`Tab ${myTabId}: Initializing application...`);
 

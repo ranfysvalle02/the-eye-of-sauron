@@ -265,16 +265,17 @@ function initViews(app) {
             if (!q) {
                 ui.matchesTotalBadge.textContent = 'Hybrid AI Mode';
                 ui.matchesPlaceholder.innerHTML = `
-                    <div class="max-w-md mx-auto py-8">
-                        <i class="fa-solid fa-brain fa-3x text-indigo-400 mb-3"></i>
-                        <p class="text-base font-semibold text-gray-200">Hybrid Semantic Search Active</p>
-                        <p class="text-xs text-gray-400 mt-1">Type a natural-language question or topic above to rank stored matches using Vector + Full-Text Reciprocal Rank Fusion.</p>
+                    <div class="eye-moment max-w-md mx-auto py-4">
+                        ${app.eyeHTML('idle', 132)}
+                        <p class="eye-caption">Hybrid search is awake</p>
+                        <p class="text-xs text-gray-400">Ask in plain language. The Eye ranks stored matches with vector and full-text fusion.</p>
                     </div>`;
                 return;
             }
 
             state.matchesState.isLoading = true;
-            ui.matchesPlaceholder.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin fa-2x text-indigo-400"></i><p class="text-xs text-gray-400 mt-2">Running Atlas $rankFusion...</p>`;
+            document.getElementById('matches-search-wrap')?.classList.add('is-querying');
+            ui.matchesPlaceholder.innerHTML = `<div class="eye-moment">${app.eyeHTML('search', 156)}<p class="eye-caption">The Eye is searching</p><p class="text-xs text-gray-400">Atlas rank fusion</p></div>`;
 
             try {
                 const res = await fetch('/hybrid-search', {
@@ -299,6 +300,7 @@ function initViews(app) {
                 ui.matchesPlaceholder.innerHTML = `<i class="fas fa-triangle-exclamation fa-2x text-red-400"></i><p class="mt-2 text-sm text-red-300">${utils.escapeHtml(err.message)}</p>`;
             } finally {
                 state.matchesState.isLoading = false;
+                document.getElementById('matches-search-wrap')?.classList.remove('is-querying');
             }
             return;
         }

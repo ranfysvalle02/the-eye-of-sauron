@@ -135,8 +135,10 @@ function initUI(app) {
         switch (status) {
             case 'scanning':
                 controls.innerHTML = `
-                    <div class="sauron-eye-container"><div class="sauron-eye"></div><div class="scan-beam"></div></div>
-                    <p class="text-sm font-medium text-gray-200 mt-2">${utils.escapeHtml(data.reason || 'Scanning API pages...')}</p>
+                    <div class="eye-moment">${app.eyeHTML('watch', 156)}
+                        <p class="eye-caption">The Eye is watching</p>
+                    </div>
+                    <p class="text-sm font-medium text-gray-200">${utils.escapeHtml(data.reason || 'Scanning API pages...')}</p>
                     <button type="button" id="banner-pause-btn" class="mt-1 px-4 py-1.5 text-xs font-semibold rounded-lg bg-amber-600/80 hover:bg-amber-600 text-white transition-all">
                         <i class="fa-solid fa-pause mr-1.5"></i>Pause Scan
                     </button>`;
@@ -145,9 +147,7 @@ function initUI(app) {
 
             case 'manually_paused':
                 controls.innerHTML = `
-                    <div class="w-12 h-12 rounded-full bg-amber-500/15 border border-amber-500/40 flex items-center justify-center scan-paused-animation">
-                        <i class="fa-solid fa-pause text-amber-400 text-lg"></i>
-                    </div>
+                    ${app.eyeHTML('paused', 112)}
                     <p class="text-base font-semibold text-amber-300 mt-1">Scan Paused</p>
                     <button type="button" id="banner-resume-btn" class="mt-1 px-5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-all">
                         <i class="fa-solid fa-play mr-1.5"></i>Resume Scan
@@ -292,9 +292,10 @@ function initUI(app) {
 
         ui.relatedModalSourceTitle.textContent = `Sourced from: "${itemData.title || 'Selected Item'}"`;
         ui.relatedModalContent.innerHTML = `
-            <div class="text-center py-10 text-gray-400">
-                <i class="fa-solid fa-circle-notch fa-spin fa-2x text-indigo-400"></i>
-                <p class="mt-3 text-sm">Running Hybrid Vector + BM25 Rank Fusion...</p>
+            <div class="eye-moment py-6">
+                ${app.eyeHTML('search', 148)}
+                <p class="eye-caption">Searching for kin</p>
+                <p class="text-xs text-gray-400">Vector + full-text rank fusion</p>
             </div>`;
         document.getElementById('related-pagination-controls').innerHTML = '';
         app.openModal('related');
@@ -804,8 +805,9 @@ function initUI(app) {
             if (now - lastNotifTime > 20000) {   // coalesce: at most one toast / 20s
                 lastNotifTime = now;
                 try {
-                    const n = new Notification('👁️ The Eye of Sauron', {
+                    const n = new Notification('The Eye of Sauron', {
                         body: unreadCount > 1 ? `${unreadCount} new matches detected.` : `New match: ${item.title || 'AI mention'}`,
+                        icon: '/static/d-eye.png',
                         tag: 'sauron-matches',
                     });
                     n.onclick = () => { window.focus(); n.close(); };

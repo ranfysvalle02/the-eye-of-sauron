@@ -1777,7 +1777,7 @@ def send_to_slack():
                 {"type": "mrkdwn", "text": f"*Source:* <{item_url}|View Source>" if item_url else f"*Source:* {source_name}"}
             ]},
             {"type": "divider"},
-            {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sent from The-Eye-Of-Sauron 👁️"}]}
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sent from The-Eye-Of-Sauron"}]}
         ]}
         response = http_session.post(webhook_url, json=slack_payload, timeout=10, allow_redirects=False)
         response.raise_for_status()
@@ -1962,7 +1962,7 @@ if __name__ == '__main__':
     host = os.getenv('FLASK_HOST', '127.0.0.1')
     port = int(os.getenv('PORT', os.getenv('FLASK_PORT', 5001)))
 
-    print("--- The-Eye-Of-Sauron 👁️  (Generic API Scanner) ---")
+    print("--- The-Eye-Of-Sauron (Generic API Scanner) ---")
     print(f"🚀 Starting server at http://{host}:{port}")
     print("👉 Open the URL in your browser to get started!")
     print("--------------------------------------------------")

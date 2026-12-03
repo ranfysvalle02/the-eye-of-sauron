@@ -1,6 +1,9 @@
 // --- Main Application Orchestrator ---
 // Defines shared namespace, safe HTML/Markdown utilities, toast notifications, and card factory.
 
+// Slack alerts are temporarily disabled; flip to true to restore the card buttons and header webhook input.
+const SLACK_ENABLED = false;
+
 const SauronApp = {
     ui: {},
     state: {},
@@ -470,7 +473,7 @@ function initializeApp() {
                 <i class="fa-solid fa-wand-magic-sparkles mr-1.5"></i>AI Analysis
             </button>`;
 
-        const slackBtnHTML = hideSlack ? '' : `
+        const slackBtnHTML = (!SLACK_ENABLED || hideSlack) ? '' : `
                     <button type="button" class="send-to-slack-btn px-2.5 py-1 rounded-md bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed" ${!webhookUrl || isPending ? 'disabled' : ''} title="${!webhookUrl ? 'Save a Slack Webhook URL in the header first' : 'Send alert to Slack'}">
                         <i class="fa-brands fa-slack mr-1"></i>Slack
                     </button>`;

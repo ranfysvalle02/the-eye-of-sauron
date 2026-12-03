@@ -8,7 +8,7 @@ Imagine having a personal research assistant who never sleeps. Behold **“The E
 
 Why does this matter so much right now? Tech is moving at warp speed. If you’re juggling project deadlines or forging a startup strategy, digesting all that information can feel like a full-time job. This platform zeroes in on *only* what matters and packages it neatly, so you can shift from “catching up” to “charting the next move.”
 
-The Eye doesn’t just spot content—it makes it actionable. A Slack button sends updates to your team’s channel, cutting through the digital noise. Under the hood, threaded workers comb through incoming items, while a live server-sent feed streams discoveries straight to your browser.
+The Eye doesn’t just spot content—it makes it actionable. Under the hood, threaded workers comb through incoming items, while a live server-sent feed streams discoveries straight to your browser. (Slack alerts are temporarily disabled in the UI; set `SLACK_ENABLED` in `static/app.js` and unhide the header webhook input to restore them.)
 
 ## Frontend CSS development
 

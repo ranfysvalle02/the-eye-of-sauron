@@ -40,8 +40,8 @@
         </div>
 
         <div class="flex items-center space-x-3 flex-wrap gap-y-2">
-            <!-- Slack Webhook Config -->
-            <div class="flex items-center bg-gray-900/90 border brand-border rounded-lg p-1 focus-within:border-emerald-500/60 transition-colors">
+            <!-- Slack Webhook Config (hidden while Slack is disabled; see SLACK_ENABLED in static/app.js) -->
+            <div class="hidden flex items-center bg-gray-900/90 border brand-border rounded-lg p-1 focus-within:border-emerald-500/60 transition-colors">
                 <i class="fa-brands fa-slack text-gray-400 pl-2.5 pr-1.5 text-sm"></i>
                 <input type="password" id="slack-webhook-url" placeholder="Slack Webhook URL..."
                     class="w-36 sm:w-44 px-1.5 py-1 text-xs sm:text-sm bg-transparent text-gray-200 placeholder-gray-500 focus:outline-none"

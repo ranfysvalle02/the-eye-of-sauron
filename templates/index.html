@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>The-Eye-Of-Sauron 👁️ | API Intelligence Scanner</title>
+    <!-- m-stash Embed SDK -->
+    <script src="https://m-stash.com/mstash-embed.js" data-app-key="pk_dHj6SnF1sxWzfZcCHkmiUWPGM4iHHadB" data-persist="session"></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -39,7 +41,7 @@
             <div class="flex items-center bg-gray-900/90 border brand-border rounded-lg p-1 focus-within:border-emerald-500/60 transition-colors">
                 <i class="fa-brands fa-slack text-gray-400 pl-2.5 pr-1.5 text-sm"></i>
                 <input type="password" id="slack-webhook-url" placeholder="Slack Webhook URL..."
-                    class="w-36 sm:w-48 px-1.5 py-1 text-xs sm:text-sm bg-transparent text-gray-200 placeholder-gray-500 focus:outline-none"
+                    class="w-36 sm:w-44 px-1.5 py-1 text-xs sm:text-sm bg-transparent text-gray-200 placeholder-gray-500 focus:outline-none"
                     title="Enter your Slack Incoming Webhook URL to enable instant Slack alerts.">
                 <button id="save-webhook-btn"
                     class="px-2.5 py-1 text-xs font-semibold rounded-md bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 transition-all">
@@ -47,15 +49,91 @@
                 </button>
             </div>
 
+            <!-- m-stash Account & Per-User Quota Widget -->
+            <div class="relative" id="mstash-user-widget">
+                <button type="button" id="mstash-open-auth-btn"
+                    class="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-semibold text-emerald-300 transition-all">
+                    <i class="fa-solid fa-user-shield"></i>
+                    <span>Sign In</span>
+                </button>
+
+                <button type="button" id="mstash-account-btn"
+                    class="hidden items-center space-x-2 px-3 py-1.5 rounded-lg bg-gray-900/90 hover:bg-gray-800 border brand-border text-xs font-medium text-gray-200 transition-all">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    <span id="mstash-user-label" class="font-mono max-w-[110px] truncate">Account</span>
+                    <span id="mstash-scans-pill" class="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">0/25</span>
+                    <i class="fa-solid fa-chevron-down text-[10px] text-gray-400"></i>
+                </button>
+
+                <!-- Per-User Quotas & Cloud Sync Popover -->
+                <div id="mstash-quota-popover" class="hidden absolute right-0 mt-2 w-72 bg-gray-900 border brand-border rounded-xl shadow-2xl z-40 p-4 text-xs">
+                    <div class="flex items-center justify-between pb-2.5 mb-3 border-b border-gray-800">
+                        <div>
+                            <p class="text-[10px] uppercase tracking-wider text-gray-400 font-semibold">m-stash Identity</p>
+                            <p id="mstash-popover-user" class="text-sm font-bold text-white font-mono truncate max-w-[175px]">Signed In</p>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-semibold">Synced</span>
+                    </div>
+
+                    <div class="space-y-2.5 mb-3.5">
+                        <div>
+                            <div class="flex justify-between text-gray-300 mb-1">
+                                <span>Watchers Limit</span>
+                                <span id="quota-watchers-text" class="font-mono text-emerald-300">0 / 10</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-gray-800 rounded-full overflow-hidden">
+                                <div id="quota-watchers-bar" class="h-full bg-emerald-500 transition-all" style="width: 0%"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-gray-300 mb-1">
+                                <span>API Sources Limit</span>
+                                <span id="quota-sources-text" class="font-mono text-blue-300">0 / 5</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-gray-800 rounded-full overflow-hidden">
+                                <div id="quota-sources-bar" class="h-full bg-blue-500 transition-all" style="width: 0%"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-gray-300 mb-1">
+                                <span>Daily Scans (UTC)</span>
+                                <span id="quota-scans-text" class="font-mono text-amber-300">0 / 25</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-gray-800 rounded-full overflow-hidden">
+                                <div id="quota-scans-bar" class="h-full bg-amber-500 transition-all" style="width: 0%"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-gray-300 mb-1">
+                                <span>Daily Hybrid Searches</span>
+                                <span id="quota-searches-text" class="font-mono text-indigo-300">0 / 60</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-gray-800 rounded-full overflow-hidden">
+                                <div id="quota-searches-bar" class="h-full bg-indigo-500 transition-all" style="width: 0%"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex gap-2 pt-2.5 border-t border-gray-800">
+                        <button type="button" id="mstash-sync-now-btn" class="flex-1 py-1.5 px-2.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 font-semibold transition-all">
+                            <i class="fa-solid fa-cloud-arrow-up mr-1 text-indigo-400"></i>Sync Config
+                        </button>
+                        <button type="button" id="mstash-logout-btn" class="py-1.5 px-3 rounded-lg bg-red-950/70 hover:bg-red-900 border border-red-800/60 text-red-200 font-semibold transition-all">
+                            Sign Out
+                        </button>
+                    </div>
+                </div>
+            </div>
+
             <!-- Local Config Status -->
             <div id="config-status-container" class="relative hidden">
                 <button id="config-status-btn" class="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-gray-800/70 border brand-border text-xs font-medium text-gray-300 hover:text-white hover:bg-gray-800 transition-all">
                     <i class="fa-solid fa-floppy-disk text-indigo-400"></i>
-                    <span class="hidden sm:inline">Saved Config</span>
+                    <span class="hidden sm:inline">Cache</span>
                     <i class="fa-solid fa-chevron-down text-[10px] opacity-70"></i>
                 </button>
                 <div id="config-popover" class="hidden absolute right-0 mt-2 w-64 bg-gray-900 border brand-border rounded-xl shadow-2xl z-40 p-3.5">
-                    <p class="text-xs text-gray-400 leading-relaxed mb-3">Your Watchers and API Sources are cached locally and synced with the server.</p>
+                    <p class="text-xs text-gray-400 leading-relaxed mb-3">Your Watchers and API Sources are cached locally and synced with your m-stash account.</p>
                     <button id="reset-config-btn" class="w-full flex items-center justify-center px-3 py-2 text-xs font-semibold rounded-lg bg-red-950/80 hover:bg-red-900 border border-red-800/70 transition-all text-red-200">
                         <i class="fa-solid fa-arrow-rotate-left mr-2"></i>Reset Local Cache
                     </button>
@@ -68,7 +146,7 @@
             </button>
 
             <!-- Live Status Pill -->
-            <div id="status-indicator" class="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-gray-900/90 border brand-border max-w-[240px]">
+            <div id="status-indicator" class="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-gray-900/90 border brand-border max-w-[220px]">
                 <div id="status-dot" class="w-2.5 h-2.5 bg-gray-500 rounded-full shrink-0 transition-colors"></div>
                 <span id="status-text" class="text-xs font-medium text-gray-300 truncate" title="Idle">Idle</span>
             </div>
@@ -202,7 +280,7 @@
                     </div>
                     <h3 class="text-lg font-semibold text-gray-200">The Eye Awaits Command</h3>
                     <p class="mt-2 text-sm text-gray-400 leading-relaxed">
-                        Enable your API sources on the left, configure keyword regex Watchers, and press <span class="text-emerald-400 font-semibold"><i class="fa-solid fa-play text-xs mx-0.5"></i> Scan All</span> or trigger an individual source.
+                        Sign in to sync your personal Watchers &amp; Sources, then press <span class="text-emerald-400 font-semibold"><i class="fa-solid fa-play text-xs mx-0.5"></i> Scan All</span> or trigger an individual source.
                     </p>
                 </div>
 
@@ -562,6 +640,598 @@
             <div id="related-pagination-controls" class="flex justify-between items-center mt-4 pt-3 border-t border-gray-800"></div>
         </div>
     </div>
+
+    <!-- MODAL 4: m-stash AUTHENTICATION & PER-USER FAIR-USE GATE -->
+    <div id="mstash-auth-modal" class="hidden fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+        <div class="surface-card rounded-2xl shadow-2xl p-6 w-full max-w-md border border-emerald-500/30">
+            <div class="flex items-center justify-between mb-4">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-lg">👁️</div>
+                    <div>
+                        <h3 id="mstash-auth-title" class="text-lg font-bold text-white">Sign in to The-Eye-Of-Sauron</h3>
+                        <p class="text-xs text-gray-400">Powered by m-stash personal workspaces</p>
+                    </div>
+                </div>
+                <button type="button" id="mstash-close-auth-btn" class="text-gray-400 hover:text-white p-1">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+
+            <!-- Mode Tabs -->
+            <div class="grid grid-cols-2 gap-1.5 p-1 bg-gray-900 rounded-xl border brand-border mb-4">
+                <button type="button" id="mstash-tab-login" class="py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white transition-all">Sign In</button>
+                <button type="button" id="mstash-tab-signup" class="py-1.5 text-xs font-semibold rounded-lg text-gray-400 hover:text-white transition-all">Create Account</button>
+            </div>
+
+            <form id="mstash-auth-form" class="space-y-3.5">
+                <div id="mstash-username-group" class="hidden">
+                    <label for="mstash-username" class="block text-xs font-semibold uppercase tracking-wider text-gray-300 mb-1">Username</label>
+                    <input type="text" id="mstash-username" autocomplete="username" placeholder="e.g., sauron_watcher"
+                        class="w-full p-2.5 rounded-lg bg-gray-900 border brand-border text-sm font-mono text-white focus:outline-none focus:border-emerald-500">
+                    <p class="text-[11px] text-gray-500 mt-1">3–32 lowercase letters/digits, single <code class="text-gray-300">-</code> or <code class="text-gray-300">_</code> separators.</p>
+                </div>
+
+                <div>
+                    <label for="mstash-email" class="block text-xs font-semibold uppercase tracking-wider text-gray-300 mb-1">Email Address</label>
+                    <input type="email" id="mstash-email" required autocomplete="email" placeholder="you@domain.com"
+                        class="w-full p-2.5 rounded-lg bg-gray-900 border brand-border text-sm text-white focus:outline-none focus:border-emerald-500">
+                </div>
+
+                <div>
+                    <label for="mstash-password" class="block text-xs font-semibold uppercase tracking-wider text-gray-300 mb-1">Password</label>
+                    <input type="password" id="mstash-password" required autocomplete="current-password" placeholder="••••••••••••"
+                        class="w-full p-2.5 rounded-lg bg-gray-900 border brand-border text-sm text-white focus:outline-none focus:border-emerald-500">
+                    <p id="mstash-password-hint" class="hidden text-[11px] text-gray-500 mt-1">Minimum 12 characters required.</p>
+                </div>
+
+                <div id="mstash-auth-error" class="hidden p-2.5 rounded-lg bg-red-950/70 border border-red-800 text-xs text-red-200"></div>
+
+                <!-- Per-User Plan Limits Preview -->
+                <div class="p-3 rounded-xl bg-gray-900/80 border border-gray-800 text-[11px] text-gray-400 space-y-1">
+                    <p class="font-semibold text-gray-300"><i class="fa-solid fa-gauge-high text-emerald-400 mr-1.5"></i>Included Per-User Workspace Quotas:</p>
+                    <p>• Up to <strong class="text-gray-200">10 Watchers</strong> &amp; <strong class="text-gray-200">5 API Sources</strong> (private cloud sync)</p>
+                    <p>• <strong class="text-gray-200">25 Scans</strong>, <strong class="text-gray-200">50 Manual Summaries</strong> &amp; <strong class="text-gray-200">60 Hybrid Searches</strong> / UTC day</p>
+                </div>
+
+                <button type="submit" id="mstash-submit-btn"
+                    class="w-full py-2.5 px-4 text-sm font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/60 transition-all flex items-center justify-center">
+                    <span>Sign In</span>
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- INLINE m-stash AUTH, PER-USER CONSTRAINTS & WORKSPACE SYNC ENGINE -->
+    <!-- Runs BEFORE app.js/config.js/ui.js so fetch interception is active from boot -->
+    <script>
+    (function () {
+        const USER_LIMITS = Object.freeze({
+            MAX_WATCHERS: 10,
+            MAX_SOURCES: 5,
+            DAILY_SCANS: 25,
+            DAILY_MANUAL_SUMMARIES: 50,
+            DAILY_HYBRID_SEARCHES: 60,
+        });
+
+        const CONFIG_TYPE = 'sauron_config';
+        const CONFIG_SLUG = 'workspace';
+        const USAGE_TYPE = 'sauron_usage';
+        const USERNAME_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
+
+        const nativeFetch = window.fetch.bind(window);
+        let authMode = 'login';
+        let currentUserIdentity = sessionStorage.getItem('sauron_mstash_identity') || null;
+        let isHydratingWorkspace = false;
+
+        const quotaState = {
+            watchers: 0,
+            sources: 0,
+            scans: 0,
+            summaries: 0,
+            searches: 0,
+        };
+
+        const getTodaySlug = () => `day-${new Date().toISOString().split('T')[0]}`;
+        const getStash = () => window.mStash || null;
+        const isSignedIn = () => Boolean(getStash() && getStash().token);
+
+        function toast(msg, level = 'info') {
+            if (window.SauronApp && typeof window.SauronApp.notify === 'function') {
+                window.SauronApp.notify(msg, level);
+            } else {
+                console.log(`[m-stash ${level}]`, msg);
+            }
+        }
+
+        function handleMStashError(err, fallbackMsg = 'm-stash request failed.') {
+            if (err && err.status === 401) {
+                const stash = getStash();
+                if (stash) stash.logout();
+                sessionStorage.removeItem('sauron_mstash_identity');
+                currentUserIdentity = null;
+                openAuthModal('login', 'Your session expired. Please sign in again.');
+                return;
+            }
+            const apiMsg = (err && err.body && err.body.error) || (err && err.message) || fallbackMsg;
+            toast(apiMsg, 'error');
+        }
+
+        function renderQuotaUI() {
+            const openBtn = document.getElementById('mstash-open-auth-btn');
+            const accountBtn = document.getElementById('mstash-account-btn');
+            const userLabel = document.getElementById('mstash-user-label');
+            const popoverUser = document.getElementById('mstash-popover-user');
+            const scansPill = document.getElementById('mstash-scans-pill');
+
+            if (!openBtn || !accountBtn) return;
+
+            if (!isSignedIn()) {
+                openBtn.classList.remove('hidden');
+                accountBtn.classList.add('hidden');
+                accountBtn.classList.remove('flex');
+                document.getElementById('mstash-quota-popover')?.classList.add('hidden');
+                return;
+            }
+
+            openBtn.classList.add('hidden');
+            accountBtn.classList.remove('hidden');
+            accountBtn.classList.add('flex');
+
+            const label = currentUserIdentity || 'Authenticated';
+            userLabel.textContent = label;
+            if (popoverUser) popoverUser.textContent = label;
+            if (scansPill) scansPill.textContent = `${quotaState.scans}/${USER_LIMITS.DAILY_SCANS}`;
+
+            const setMeter = (prefix, used, max) => {
+                const txt = document.getElementById(`quota-${prefix}-text`);
+                const bar = document.getElementById(`quota-${prefix}-bar`);
+                if (txt) txt.textContent = `${used} / ${max}`;
+                if (bar) bar.style.width = `${Math.min(100, Math.round((used / max) * 100))}%`;
+            };
+
+            const watcherCount = window.SauronApp?.state?.currentPatterns?.length ?? quotaState.watchers;
+            const sourceCount = window.SauronApp?.state?.apiSources?.length ?? quotaState.sources;
+
+            setMeter('watchers', watcherCount, USER_LIMITS.MAX_WATCHERS);
+            setMeter('sources', sourceCount, USER_LIMITS.MAX_SOURCES);
+            setMeter('scans', quotaState.scans, USER_LIMITS.DAILY_SCANS);
+            setMeter('searches', quotaState.searches, USER_LIMITS.DAILY_HYBRID_SEARCHES);
+        }
+
+        // Ensure today's usage record exists, then atomically increment via mStash.me.increment()
+        async function consumeDailyQuota(field, limit, friendlyLabel) {
+            const stash = getStash();
+            if (!stash || !stash.token) {
+                openAuthModal('login', `Sign in to ${friendlyLabel}.`);
+                return false;
+            }
+
+            // Fast local pre-check if already known at limit
+            if ((quotaState[field] || 0) >= limit) {
+                toast(`Daily limit reached: ${limit} ${friendlyLabel} per UTC day.`, 'warning');
+                return false;
+            }
+
+            const slug = getTodaySlug();
+            try {
+                let updated;
+                try {
+                    updated = await stash.me.increment(USAGE_TYPE, slug, field, 1);
+                } catch (err) {
+                    if (err && err.status === 404) {
+                        await stash.me.create(USAGE_TYPE, {
+                            slug,
+                            title: `Daily Usage ${slug}`,
+                            visibility: 'private',
+                            data: { scans: 0, summaries: 0, searches: 0 },
+                        });
+                        updated = await stash.me.increment(USAGE_TYPE, slug, field, 1);
+                    } else {
+                        throw err;
+                    }
+                }
+
+                const recordData = (updated && (updated.data || updated.record?.data)) || {};
+                if (typeof recordData.scans === 'number') quotaState.scans = recordData.scans;
+                if (typeof recordData.summaries === 'number') quotaState.summaries = recordData.summaries;
+                if (typeof recordData.searches === 'number') quotaState.searches = recordData.searches;
+                if (typeof recordData[field] !== 'number') {
+                    quotaState[field] = (quotaState[field] || 0) + 1;
+                }
+                renderQuotaUI();
+
+                if (quotaState[field] > limit) {
+                    toast(`Daily limit reached (${limit} ${friendlyLabel} / UTC day).`, 'warning');
+                    return false;
+                }
+                return true;
+            } catch (err) {
+                handleMStashError(err, `Could not verify ${friendlyLabel} quota.`);
+                return false;
+            }
+        }
+
+        async function loadTodayUsage() {
+            const stash = getStash();
+            if (!stash || !stash.token) return;
+            try {
+                const res = await stash.me.get(USAGE_TYPE, getTodaySlug());
+                const d = (res && (res.data || res.record?.data)) || {};
+                quotaState.scans = Number(d.scans || 0);
+                quotaState.summaries = Number(d.summaries || 0);
+                quotaState.searches = Number(d.searches || 0);
+                renderQuotaUI();
+            } catch (err) {
+                if (err && err.status !== 404) handleMStashError(err);
+            }
+        }
+
+        async function saveWorkspaceToMStash(patterns, sources) {
+            const stash = getStash();
+            if (!stash || !stash.token || isHydratingWorkspace) return;
+
+            const payload = {
+                title: 'Eye of Sauron Workspace',
+                visibility: 'private',
+                data: {
+                    patterns: Array.isArray(patterns) ? patterns : (window.SauronApp?.state?.currentPatterns || []),
+                    sources: Array.isArray(sources) ? sources : (window.SauronApp?.state?.apiSources || []),
+                    slackWebhookUrl: localStorage.getItem('slackWebhookUrl') || '',
+                },
+            };
+
+            try {
+                try {
+                    await stash.me.update(CONFIG_TYPE, CONFIG_SLUG, payload);
+                } catch (err) {
+                    if (err && err.status === 404) {
+                        await stash.me.create(CONFIG_TYPE, { slug: CONFIG_SLUG, ...payload });
+                    } else {
+                        throw err;
+                    }
+                }
+            } catch (err) {
+                handleMStashError(err, 'Failed to sync workspace to m-stash.');
+            }
+        }
+
+        async function hydrateWorkspaceFromMStash() {
+            const stash = getStash();
+            if (!stash || !stash.token) return;
+            isHydratingWorkspace = true;
+            try {
+                const rec = await stash.me.get(CONFIG_TYPE, CONFIG_SLUG);
+                const d = (rec && (rec.data || rec.record?.data)) || null;
+                if (!d) return;
+
+                if (Array.isArray(d.patterns)) {
+                    quotaState.watchers = d.patterns.length;
+                    localStorage.setItem('localPatterns', JSON.stringify(d.patterns));
+                    await nativeFetch('/patterns', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(d.patterns),
+                    });
+                    if (window.SauronApp?.state) {
+                        window.SauronApp.state.currentPatterns = d.patterns;
+                    }
+                }
+
+                if (Array.isArray(d.sources)) {
+                    quotaState.sources = d.sources.length;
+                    localStorage.setItem('localApiSources', JSON.stringify(d.sources));
+                    await nativeFetch('/api-sources', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(d.sources),
+                    });
+                    if (window.SauronApp?.state) {
+                        window.SauronApp.state.apiSources = d.sources;
+                        if (window.SauronApp.renderSources) window.SauronApp.renderSources();
+                        if (window.SauronApp.refreshMatchesSourceFilters) window.SauronApp.refreshMatchesSourceFilters();
+                    }
+                }
+
+                if (d.slackWebhookUrl && !localStorage.getItem('slackWebhookUrl')) {
+                    localStorage.setItem('slackWebhookUrl', d.slackWebhookUrl);
+                    const webhookInput = document.getElementById('slack-webhook-url');
+                    if (webhookInput) webhookInput.value = d.slackWebhookUrl;
+                    if (window.SauronApp?.updateAllSlackButtons) window.SauronApp.updateAllSlackButtons();
+                }
+
+                // Refresh sidebar Watchers list if already initialized
+                const listenersList = document.getElementById('listeners-list');
+                const watchersBadge = document.getElementById('watchers-count-badge');
+                if (listenersList && Array.isArray(d.patterns) && window.SauronApp?.utils?.escapeHtml) {
+                    const esc = window.SauronApp.utils.escapeHtml;
+                    if (watchersBadge) watchersBadge.textContent = d.patterns.length;
+                    listenersList.innerHTML = d.patterns.length === 0
+                        ? '<div class="p-4 rounded-xl border border-dashed border-gray-700 text-center text-xs text-gray-500">No Watchers configured.</div>'
+                        : d.patterns.map(p => `
+                            <div class="group flex items-center justify-between p-2.5 rounded-xl bg-gray-800/50 hover:bg-gray-800 border border-gray-800 hover:border-gray-700 transition-all">
+                                <div class="flex-1 min-w-0 pr-2">
+                                    <p class="font-semibold text-xs text-gray-100 truncate">${esc(p.label)}</p>
+                                    <p class="text-[11px] text-emerald-400/90 font-mono truncate mt-0.5">${esc(p.pattern)}</p>
+                                </div>
+                                <div class="flex items-center space-x-1.5">
+                                    <button type="button" title="Edit Watcher" class="edit-btn p-1.5 rounded-md text-gray-400 hover:text-blue-400" data-type="listener" data-label="${esc(p.label)}"><i class="fa-solid fa-pen text-xs pointer-events-none"></i></button>
+                                    <button type="button" title="Delete Watcher" class="remove-btn p-1.5 rounded-md text-gray-400 hover:text-red-400" data-type="listener" data-label="${esc(p.label)}"><i class="fa-solid fa-trash-can text-xs pointer-events-none"></i></button>
+                                </div>
+                            </div>`).join('');
+                }
+            } catch (err) {
+                if (err && err.status === 404) {
+                    // First login: seed user's private workspace from current config
+                    await saveWorkspaceToMStash();
+                } else {
+                    handleMStashError(err);
+                }
+            } finally {
+                isHydratingWorkspace = false;
+                renderQuotaUI();
+            }
+        }
+
+        // Intercept local Flask mutating endpoints to enforce auth + per-user constraints
+        window.fetch = async function (input, init = {}) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = (init.method || 'GET').toUpperCase();
+
+            const isSameOriginApi = url.startsWith('/');
+            if (!isSameOriginApi || method !== 'POST') {
+                return nativeFetch(input, init);
+            }
+
+            const syntheticError = (message, status = 429) => new Response(
+                JSON.stringify({ error: message }),
+                { status, headers: { 'Content-Type': 'application/json' } }
+            );
+
+            // 1. Enforce Watchers cap (max 10) + auto-sync to m-stash
+            if (url.startsWith('/patterns')) {
+                if (!isSignedIn()) {
+                    openAuthModal('login', 'Sign in to save Watchers to your personal workspace.');
+                    return syntheticError('Authentication required.', 401);
+                }
+                let list = [];
+                try { list = JSON.parse(init.body || '[]'); } catch { list = []; }
+                if (Array.isArray(list) && list.length > USER_LIMITS.MAX_WATCHERS) {
+                    toast(`Constraint reached: Maximum ${USER_LIMITS.MAX_WATCHERS} Watchers per user.`, 'warning');
+                    return syntheticError(`Maximum ${USER_LIMITS.MAX_WATCHERS} Watchers per user.`);
+                }
+                const res = await nativeFetch(input, init);
+                if (res.ok) {
+                    quotaState.watchers = list.length;
+                    renderQuotaUI();
+                    saveWorkspaceToMStash(list, undefined);
+                }
+                return res;
+            }
+
+            // 2. Enforce API Sources cap (max 5) + auto-sync to m-stash
+            if (url.startsWith('/api-sources')) {
+                if (!isSignedIn()) {
+                    openAuthModal('login', 'Sign in to configure API Sources.');
+                    return syntheticError('Authentication required.', 401);
+                }
+                let list = [];
+                try { list = JSON.parse(init.body || '[]'); } catch { list = []; }
+                if (Array.isArray(list) && list.length > USER_LIMITS.MAX_SOURCES) {
+                    toast(`Constraint reached: Maximum ${USER_LIMITS.MAX_SOURCES} API Sources per user.`, 'warning');
+                    return syntheticError(`Maximum ${USER_LIMITS.MAX_SOURCES} API Sources per user.`);
+                }
+                const res = await nativeFetch(input, init);
+                if (res.ok) {
+                    quotaState.sources = list.length;
+                    renderQuotaUI();
+                    saveWorkspaceToMStash(undefined, list);
+                }
+                return res;
+            }
+
+            // 3. Enforce Daily Scans quota (25 / UTC day)
+            if (url.startsWith('/scan-source') || url.startsWith('/scan-all-sources')) {
+                const allowed = await consumeDailyQuota('scans', USER_LIMITS.DAILY_SCANS, 'scans');
+                if (!allowed) return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_SCANS} scans reached.`);
+                return nativeFetch(input, init);
+            }
+
+            // 4. Enforce Daily Manual Summaries quota (50 / UTC day)
+            if (url.startsWith('/generate-summary')) {
+                const allowed = await consumeDailyQuota('summaries', USER_LIMITS.DAILY_MANUAL_SUMMARIES, 'manual AI summaries');
+                if (!allowed) return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_MANUAL_SUMMARIES} summaries reached.`);
+                return nativeFetch(input, init);
+            }
+
+            // 5. Enforce Daily Hybrid Searches quota (60 / UTC day)
+            if (url.startsWith('/hybrid-search')) {
+                const allowed = await consumeDailyQuota('searches', USER_LIMITS.DAILY_HYBRID_SEARCHES, 'Hybrid AI searches');
+                if (!allowed) return syntheticError(`Daily limit of ${USER_LIMITS.DAILY_HYBRID_SEARCHES} Hybrid AI searches reached.`);
+                return nativeFetch(input, init);
+            }
+
+            // 6. Require sign-in for Slack notifications & Live API Previews
+            if (url.startsWith('/send-to-slack') || url.startsWith('/preview-api-source')) {
+                if (!isSignedIn()) {
+                    openAuthModal('login', 'Sign in to use live integrations.');
+                    return syntheticError('Authentication required.', 401);
+                }
+            }
+
+            return nativeFetch(input, init);
+        };
+
+        // --- Auth Modal UI Wiring ---
+        function setAuthMode(mode) {
+            authMode = mode;
+            const isSignup = mode === 'signup';
+            document.getElementById('mstash-auth-title').textContent = isSignup
+                ? 'Create Your Sauron Workspace'
+                : 'Sign in to The-Eye-Of-Sauron';
+            document.getElementById('mstash-username-group').classList.toggle('hidden', !isSignup);
+            document.getElementById('mstash-password-hint').classList.toggle('hidden', !isSignup);
+            document.getElementById('mstash-username').required = isSignup;
+            document.getElementById('mstash-password').autocomplete = isSignup ? 'new-password' : 'current-password';
+            document.getElementById('mstash-submit-btn').innerHTML = `<span>${isSignup ? 'Create Account' : 'Sign In'}</span>`;
+
+            const loginTab = document.getElementById('mstash-tab-login');
+            const signupTab = document.getElementById('mstash-tab-signup');
+            loginTab.className = isSignup
+                ? 'py-1.5 text-xs font-semibold rounded-lg text-gray-400 hover:text-white transition-all'
+                : 'py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white transition-all';
+            signupTab.className = isSignup
+                ? 'py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white transition-all'
+                : 'py-1.5 text-xs font-semibold rounded-lg text-gray-400 hover:text-white transition-all';
+
+            document.getElementById('mstash-auth-error').classList.add('hidden');
+        }
+
+        function openAuthModal(mode = 'login', bannerMessage = '') {
+            setAuthMode(mode);
+            const errBox = document.getElementById('mstash-auth-error');
+            if (bannerMessage) {
+                errBox.textContent = bannerMessage;
+                errBox.classList.remove('hidden');
+            }
+            document.getElementById('mstash-auth-modal').classList.remove('hidden');
+            document.getElementById(mode === 'signup' ? 'mstash-username' : 'mstash-email')?.focus();
+        }
+
+        function closeAuthModal() {
+            document.getElementById('mstash-auth-modal')?.classList.add('hidden');
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const openBtn = document.getElementById('mstash-open-auth-btn');
+            const closeBtn = document.getElementById('mstash-close-auth-btn');
+            const modal = document.getElementById('mstash-auth-modal');
+            const tabLogin = document.getElementById('mstash-tab-login');
+            const tabSignup = document.getElementById('mstash-tab-signup');
+            const form = document.getElementById('mstash-auth-form');
+            const accountBtn = document.getElementById('mstash-account-btn');
+            const popover = document.getElementById('mstash-quota-popover');
+            const logoutBtn = document.getElementById('mstash-logout-btn');
+            const syncNowBtn = document.getElementById('mstash-sync-now-btn');
+
+            openBtn?.addEventListener('click', () => openAuthModal('login'));
+            closeBtn?.addEventListener('click', closeAuthModal);
+            modal?.addEventListener('click', (e) => { if (e.target === modal) closeAuthModal(); });
+            tabLogin?.addEventListener('click', () => setAuthMode('login'));
+            tabSignup?.addEventListener('click', () => setAuthMode('signup'));
+
+            accountBtn?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                renderQuotaUI();
+                popover?.classList.toggle('hidden');
+            });
+
+            document.addEventListener('click', (e) => {
+                const widget = document.getElementById('mstash-user-widget');
+                if (popover && widget && !widget.contains(e.target)) {
+                    popover.classList.add('hidden');
+                }
+            });
+
+            syncNowBtn?.addEventListener('click', async () => {
+                await saveWorkspaceToMStash();
+                toast('Workspace synced to m-stash cloud!', 'success');
+                popover?.classList.add('hidden');
+            });
+
+            logoutBtn?.addEventListener('click', () => {
+                const stash = getStash();
+                if (stash) stash.logout();
+                sessionStorage.removeItem('sauron_mstash_identity');
+                currentUserIdentity = null;
+                popover?.classList.add('hidden');
+                toast('Signed out of m-stash.', 'info');
+                renderQuotaUI();
+            });
+
+            form?.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const stash = getStash();
+                const errBox = document.getElementById('mstash-auth-error');
+                const submitBtn = document.getElementById('mstash-submit-btn');
+                errBox.classList.add('hidden');
+
+                if (!stash) {
+                    errBox.textContent = 'm-stash SDK could not be loaded. Check your connection.';
+                    errBox.classList.remove('hidden');
+                    return;
+                }
+
+                const email = document.getElementById('mstash-email').value.trim();
+                const password = document.getElementById('mstash-password').value;
+                const username = document.getElementById('mstash-username').value.trim().toLowerCase();
+
+                if (authMode === 'signup') {
+                    if (username.length < 3 || username.length > 32 || !USERNAME_RE.test(username)) {
+                        errBox.textContent = 'Username must be 3–32 lowercase letters/digits with single - or _ separators.';
+                        errBox.classList.remove('hidden');
+                        return;
+                    }
+                    if (password.length < 12) {
+                        errBox.textContent = 'Password must be at least 12 characters long.';
+                        errBox.classList.remove('hidden');
+                        return;
+                    }
+                }
+
+                submitBtn.disabled = true;
+                submitBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin mr-2"></i>Authenticating...';
+
+                try {
+                    const result = authMode === 'signup'
+                        ? await stash.signup({ email, password, username })
+                        : await stash.login({ email, password });
+
+                    const identity = result?.user?.username || result?.namespace || (authMode === 'signup' ? username : email.split('@')[0]);
+                    currentUserIdentity = identity;
+                    sessionStorage.setItem('sauron_mstash_identity', identity);
+
+                    closeAuthModal();
+                    form.reset();
+                    toast(`Welcome, ${identity}! Workspace ready.`, 'success');
+                } catch (err) {
+                    const msg = (err && err.body && err.body.error) || err.message || 'Authentication failed.';
+                    errBox.textContent = msg;
+                    errBox.classList.remove('hidden');
+                } finally {
+                    submitBtn.disabled = false;
+                    submitBtn.innerHTML = `<span>${authMode === 'signup' ? 'Create Account' : 'Sign In'}</span>`;
+                }
+            });
+
+            // Subscribe reactively to m-stash token lifecycle
+            const stash = getStash();
+            if (stash && typeof stash.subscribe === 'function') {
+                stash.subscribe(async (token) => {
+                    renderQuotaUI();
+                    if (token) {
+                        await Promise.all([loadTodayUsage(), hydrateWorkspaceFromMStash()]);
+                    } else {
+                        quotaState.scans = 0;
+                        quotaState.summaries = 0;
+                        quotaState.searches = 0;
+                        renderQuotaUI();
+                    }
+                });
+            }
+
+            if (isSignedIn()) {
+                loadTodayUsage();
+                setTimeout(hydrateWorkspaceFromMStash, 400);
+            } else {
+                // Prompt sign-in smoothly on initial visit
+                setTimeout(() => {
+                    if (!isSignedIn()) openAuthModal('login');
+                }, 600);
+            }
+            renderQuotaUI();
+        });
+    })();
+    </script>
 
     <script src="{{ url_for('static', filename='app.js') }}"></script>
     <script src="{{ url_for('static', filename='config.js') }}"></script>
